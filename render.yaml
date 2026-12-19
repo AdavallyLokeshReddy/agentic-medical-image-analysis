@@ -8,11 +8,13 @@ services:
     plan: free
     region: singapore
     dockerfilePath: ./Dockerfile
-    dockerBuildArgs:
-      INSTALL_ML: "0"
     healthCheckPath: /health
     autoDeployTrigger: commit
     envVars:
+      # Render passes service env vars to docker build as build args;
+      # Dockerfile ARG INSTALL_ML=0 selects the slim demo image.
+      - key: INSTALL_ML
+        value: "0"
       - key: INIT_DB
         value: "1"
       - key: DEMO_STUB_ICH
