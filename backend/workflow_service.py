@@ -1,8 +1,8 @@
 """Database-first Lean v1 governed CT workflow.
 
-DICOM files stay on disk. Case, evidence, verification, report, pending
-human-review and audit records are written to the database in one
-transaction by :func:`analyze_case`.
+DICOM files stay on disk. Case, evidence, verification, governed triage
+proposal, report, pending human-review and audit records are written to
+the database in one transaction by :func:`analyze_case`.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from agent.case_state import (
     EvidenceProvenance,
     VerificationStatus,
 )
+from agent.communication import TriageLevel, TriageRecord
 from agent.human_review import HumanReview
 from agent.orchestrator import AgentOrchestrator
 from database.case_persistence import CaseStatePersistence
@@ -54,6 +55,135 @@ def _audit(
         entity_id=entity_id,
         metadata=metadata or {},
     )
+
+
+TRIAGE_BOUNDARY = (
+    "Workflow urgency proposal only; not a diagnosis, treatment decision, "
+    "or clinical disposition. Human approval is required."
+)
+
+
+def propose_triage(
+    *,
+    case_id: str,
+    evidence_id: str,
+    any_probability: float | None,
+    verification_status: VerificationStatus,
+    failed_checks: list[str] | None = None,
+    warnings: list[str] | None = None,
+) -> TriageRecord:
+    """Create a transparent, deterministic governed triage proposal.
+
+    Rules, in order:
+    1. Verification not passed, any failed check, or missing probability
+       -> ``escalate`` for human workflow handling.
+    2. Passed verification and probability >= 0.80 -> ``urgent``.
+    3. Passed verification and probability >= 0.50 -> ``priority``.
+    4. Passed verification and probability < 0.50 -> ``routine``.
+    """
+
+    failed = list(failed_checks or [])
+    warning_list = list(warnings or [])
+    if (
+        verification_status != VerificationStatus.PASSED
+        or failed
+        or any_probability is None
+    ):
+        level = TriageLevel.ESCALATE
+        rule = "verification_escalation"
+        reason = (
+            "Escalate for human workflow handling because verification "
+            f"status is {verification_status.value}"
+            + (f", failed checks: {', '.join(failed)}" if failed else "")
+            + (
+                ", and any-haemorrhage probability is missing"
+                if any_probability is None
+                else f", with any-haemorrhage output {any_probability:.3f}"
+            )
+            + ". Evidence must not be treated as trusted until reviewed."
+        )
+    elif any_probability >= 0.80:
+        level = TriageLevel.URGENT
+        rule = "passed_probability_gte_0_80"
+        reason = (
+            "Urgent workflow proposal: verification passed and "
+            f"any-haemorrhage output {any_probability:.3f} is >= 0.80."
+        )
+    elif any_probability >= 0.50:
+        level = TriageLevel.PRIORITY
+        rule = "passed_probability_gte_0_50"
+        reason = (
+            "Priority workflow proposal: verification passed and "
+            f"any-haemorrhage output {any_probability:.3f} is >= 0.50 "
+            "and < 0.80."
+        )
+    else:
+        level = TriageLevel.ROUTINE
+        rule = "passed_probability_lt_0_50"
+        reason = (
+            "Routine workflow proposal: verification passed and "
+            f"any-haemorrhage output {any_probability:.3f} is < 0.50."
+        )
+
+    return TriageRecord(
+        triage_id=f"{case_id}-triage-{uuid.uuid4().hex[:12]}",
+        case_id=case_id,
+        level=level,
+        reason=f"{reason} {TRIAGE_BOUNDARY}",
+        evidence_ids=[evidence_id],
+        verification_status=verification_status,
+        requires_human_approval=True,
+        metadata={
+            "rule": rule,
+            "approval_state": "pending_human_approval",
+            "any_probability": any_probability,
+            "thresholds": {"priority": 0.50, "urgent": 0.80},
+            "failed_checks": failed,
+            "warning_count": len(warning_list),
+            "boundary": TRIAGE_BOUNDARY,
+        },
+    )
+
+
+def _triage_dict(record: TriageRecord) -> dict[str, Any]:
+    data = record.to_dict()
+    data["verification_status"] = getattr(
+        record.verification_status,
+        "value",
+        record.verification_status,
+    )
+    data["approval_state"] = (
+        "approved" if record.approved_by else "pending_human_approval"
+    )
+    return data
+
+
+def _triage_row_dict(row, review=None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    if row.approved_by:
+        approval_state = "approved"
+    elif review is not None and review.status == "completed" and review.decision in {
+        "modify",
+        "reject",
+    }:
+        approval_state = f"not_approved_{review.decision}"
+    else:
+        approval_state = "pending_human_approval"
+    return {
+        "triage_id": row.triage_id,
+        "case_id": row.case_id,
+        "level": row.level,
+        "reason": row.reason,
+        "evidence_ids": row.evidence_ids or [],
+        "verification_status": row.verification_status,
+        "requires_human_approval": row.requires_human_approval,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "approved_by": row.approved_by,
+        "approved_at": row.approved_at.isoformat() if row.approved_at else None,
+        "approval_state": approval_state,
+        "metadata": {"boundary": TRIAGE_BOUNDARY},
+    }
 
 
 def _normalise_tool_result(raw: dict[str, Any], *, slice_count: int) -> dict[str, Any]:
@@ -208,6 +338,17 @@ def analyze_case(
             verification_id=verification_id,
         )
     case.add_evidence(evidence)
+    triage = propose_triage(
+        case_id=case_id,
+        evidence_id=evidence_id,
+        any_probability=(
+            float(any_probability) if any_probability is not None else None
+        ),
+        verification_status=case.verification.status,
+        failed_checks=case.verification.failed_checks,
+        warnings=case.verification.warnings,
+    )
+    case.add_triage(triage)
 
     report_id = f"{case_id}-report-{uuid.uuid4().hex[:8]}"
     report = create_structured_draft_report(case, report_id=report_id)
@@ -258,6 +399,22 @@ def analyze_case(
     _audit(
         db,
         case_id,
+        "triage_proposed",
+        "triage",
+        triage.triage_id,
+        {
+            "level": triage.level.value,
+            "reason": triage.reason,
+            "evidence_ids": triage.evidence_ids,
+            "verification_status": case.verification.status.value,
+            "requires_human_approval": True,
+            "rule": triage.metadata["rule"],
+            "any_probability": triage.metadata["any_probability"],
+        },
+    )
+    _audit(
+        db,
+        case_id,
         "report_created",
         "report",
         report.report_id,
@@ -289,6 +446,7 @@ def analyze_case(
             "warnings": case.verification.warnings,
             "failed_checks": case.verification.failed_checks,
         },
+        "triage": _triage_dict(triage),
         "report": report.to_dict(),
         "review": review.to_dict(),
         "human_review_required": True,
@@ -308,6 +466,11 @@ def analysis_summary(db: Session, case_id: str) -> dict[str, Any] | None:
     verification = verifications[-1] if verifications else None
     findings = (verification.findings or {}) if verification else {}
     review = repo.latest_human_review(case_id)
+    triage_rows = repo.list_triage(case_id)
+    triage = _triage_row_dict(triage_rows[-1] if triage_rows else None, review)
+    report = latest_report(db, case_id)
+    if report is not None and triage is not None:
+        report = {**report, "triage": [triage]}
     evidence = []
     detection_result = {}
     for row in evidence_rows:
@@ -336,7 +499,8 @@ def analysis_summary(db: Session, case_id: str) -> dict[str, Any] | None:
             "warnings": findings.get("warnings") or [],
             "failed_checks": findings.get("failed_checks") or [],
         },
-        "report": latest_report(db, case_id),
+        "triage": triage,
+        "report": report,
         "review": _review_dict(review) if review else None,
         "human_review_required": True,
         "detection_result": detection_result,
@@ -386,6 +550,8 @@ def review_action(
     case = repo.get_case(case_id)
     if case is None:
         raise LookupError(f"Case not found: {case_id}")
+    triage_rows = repo.list_triage(case_id)
+    triage = triage_rows[-1] if triage_rows else None
     review = repo.latest_human_review(case_id)
     if review is None:
         raise LookupError("No human review exists for this case yet.")
@@ -412,6 +578,9 @@ def review_action(
         if review.started_at is None:
             review.started_at = review.completed_at
         case.status = "completed"
+        if action == "accept" and triage is not None and not triage.approved_by:
+            triage.approved_by = review.reviewer_id
+            triage.approved_at = review.completed_at
         audit_action = "human_review_completed"
         actor_id = review.reviewer_id
     else:  # pragma: no cover - route validates action
@@ -432,9 +601,45 @@ def review_action(
         actor_type="human",
         actor_id=actor_id,
     )
+    if action == "accept" and triage is not None:
+        _audit(
+            db,
+            case_id,
+            "triage_approved",
+            "triage",
+            triage.triage_id,
+            {
+                "level": triage.level,
+                "approved_by": triage.approved_by,
+                "review_id": review.review_id,
+                "decision": "accept",
+            },
+            actor_type="human",
+            actor_id=actor_id,
+        )
+    elif action in {"modify", "reject"} and triage is not None:
+        _audit(
+            db,
+            case_id,
+            "triage_not_approved",
+            "triage",
+            triage.triage_id,
+            {
+                "level": triage.level,
+                "decision": action,
+                "reason": review.reason,
+                "review_id": review.review_id,
+            },
+            actor_type="human",
+            actor_id=actor_id,
+        )
     db.commit()
     db.refresh(review)
-    return _review_dict(review)
+    if triage is not None:
+        db.refresh(triage)
+    result = _review_dict(review)
+    result["triage"] = _triage_row_dict(triage, review)
+    return result
 
 
 def audit_trail(db: Session, case_id: str) -> list[dict[str, Any]]:

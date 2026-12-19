@@ -55,6 +55,7 @@ class StructuredDraftReport:
     verification_status: str = "not_verified"
 
     human_review_required: bool = True
+    triage: list[dict[str, Any]] = field(default_factory=list)
 
     provenance: dict[str, Any] = field(default_factory=dict)
 
@@ -76,6 +77,7 @@ class StructuredDraftReport:
             "evidence_references": self.evidence_references,
             "verification_status": self.verification_status,
             "human_review_required": self.human_review_required,
+            "triage": self.triage,
             "provenance": self.provenance,
         }
 
@@ -166,6 +168,22 @@ def create_structured_draft_report(
 
         # The report is always subject to human clinical review.
         human_review_required=True,
+        triage=[
+            {
+                **record.to_dict(),
+                "verification_status": getattr(
+                    record.verification_status,
+                    "value",
+                    record.verification_status,
+                ),
+                "approval_state": (
+                    "approved"
+                    if record.approved_by
+                    else "pending_human_approval"
+                ),
+            }
+            for record in case.triage_records
+        ],
 
         provenance={
             "generator": "governed_medical_imaging_agent",

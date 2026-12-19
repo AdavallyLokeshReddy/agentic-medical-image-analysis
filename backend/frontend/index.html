@@ -45,7 +45,7 @@
       <ol id="steps" class="steps">
         <li data-step="created"><i></i><div><strong>Case created</strong><small>Persisted with audit event</small></div></li>
         <li data-step="uploaded"><i></i><div><strong>DICOM uploaded</strong><small>CT series validated</small></div></li>
-        <li data-step="analyzed"><i></i><div><strong>Evidence verified</strong><small>Tool output checked</small></div></li>
+        <li data-step="analyzed"><i></i><div><strong>Evidence + triage</strong><small>Verified proposal, human-owned</small></div></li>
         <li data-step="review"><i></i><div><strong>Human decision</strong><small>Reviewer owns final call</small></div></li>
       </ol>
     </section>
@@ -101,12 +101,22 @@
   <aside class="review-column" aria-label="Analysis and review">
     <section class="panel analysis">
       <div class="panel-head"><span>04</span><h2>Analysis &amp; verification</h2></div>
-      <p class="panel-copy">One synchronous analysis per case. Evidence, verification, draft report, pending review and audit records commit together—or not at all.</p>
+      <p class="panel-copy">One synchronous analysis per case. Evidence, verification, governed triage proposal, draft report, pending review and audit records commit together—or not at all.</p>
       <button id="analyze" class="primary wide" disabled>Run governed analysis <kbd>A</kbd></button>
       <div id="analysis-empty" class="empty-state">Upload a valid CT series to enable analysis.</div>
       <div id="analysis-result" hidden>
         <div class="probability"><div><small>ANY-HAEMORRHAGE OUTPUT</small><strong id="any-probability">—</strong></div><span id="evidence-status" class="status">—</span></div>
         <div id="subtypes" class="subtypes"></div>
+        <section id="triage" class="triage" aria-label="Governed triage proposal" hidden>
+          <div class="triage-head"><div><small>GOVERNED TRIAGE PROPOSAL</small><strong id="triage-level">—</strong></div><span id="triage-approval" class="status warn">Pending approval</span></div>
+          <p id="triage-reason"></p>
+          <dl class="triage-facts">
+            <div><dt>Evidence</dt><dd id="triage-evidence" class="mono">—</dd></div>
+            <div><dt>Verification</dt><dd id="triage-verification">—</dd></div>
+            <div><dt>Approval</dt><dd id="triage-approved-by">Human approval required</dd></div>
+          </dl>
+          <p class="triage-boundary">Workflow urgency only — not a diagnosis, treatment decision, or clinical disposition.</p>
+        </section>
         <div class="verification"><div><small>VERIFICATION</small><strong id="verification-status">—</strong></div><span>Human review required</span></div>
         <ul id="checks" class="checks"></ul>
         <div id="warnings" class="warnings"></div>
@@ -140,7 +150,7 @@
     </section>
   </aside>
 </main>
-<footer><span>Lean v1 · FastAPI + PostgreSQL · CT scope only · MRI/X-ray are roadmap</span><span>Evidence → verification → human decision → audit</span></footer>
+<footer><span>Lean v1 · FastAPI + PostgreSQL · CT scope only · MRI/X-ray are roadmap</span><span>Evidence → verification → triage → human decision → audit</span></footer>
 <script src="/app/app.js" defer></script>
 </body>
 </html>

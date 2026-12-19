@@ -15,6 +15,10 @@ def test_frontend_shell_and_assets_are_served():
     assert "RESEARCH PROTOTYPE" in page.text
     assert 'id="analyze"' in page.text
     assert 'id="review-accept"' in page.text
+    assert 'id="triage"' in page.text
+    assert 'id="triage-level"' in page.text
+    assert "GOVERNED TRIAGE PROPOSAL" in page.text
+    assert "not a diagnosis" in page.text
     assert 'id="audit"' in page.text
 
     css = client.get("/app/styles.css")
@@ -48,6 +52,10 @@ def test_frontend_is_connected_to_real_workflow_endpoints():
         "503",
         "409",
         "demo stub",
+        "renderTriage",
+        "triage-approval",
+        "approval_state",
+        "pending_human_approval",
     ]:
         assert fragment in js
 

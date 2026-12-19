@@ -686,10 +686,10 @@ beyond the CT workflow below is documented roadmap, not unfinished v1 work.
 Lean v1 is a research/demo prototype, not a clinically validated or
 autonomous diagnostic system. Current scope is one CT path:
 
-`create case -> upload DICOM -> inspect series -> analyze -> verification -> structured draft report -> human review -> audit trail`
+`create case -> upload DICOM -> inspect series -> analyze -> verification -> governed triage proposal -> structured draft report -> human review -> audit trail`
 
-Cases, analysis evidence, verification, reports, pending/completed human
-reviews and audit events persist through SQLAlchemy in eight tables:
+Cases, analysis evidence, verification, triage proposals, reports,
+pending/completed human reviews and audit events persist through SQLAlchemy in eight tables:
 `cases`, `evidence`, `human_reviews`, `reports`, `verifications`, `triage`,
 `communications`, and `audit_events`. PostgreSQL is used by Docker Compose
 and CI. The workflow tests use an isolated SQLite database through the same
@@ -697,7 +697,17 @@ models, with synthetic DICOM and a stub ICH tool, so they need no patient
 data or model weights.
 
 Analysis is synchronous and one-per-case. Only an `uploaded` case can enter;
-success moves it to `requires_review`, and a repeat returns HTTP 409. The
+success moves it to `requires_review`, and a repeat returns HTTP 409.
+Analyze also creates one governed **triage proposal** in the same database
+transaction as evidence, verification, report, pending review and audit.
+The deterministic workflow rules are: verification not passed, a failed
+check, or a missing probability -> `escalate`; passed verification with
+any-haemorrhage output >= 0.80 -> `urgent`; >= 0.50 -> `priority`;
+otherwise `routine`. Triage is workflow urgency only, not a diagnosis,
+treatment decision, or clinical disposition. It always requires human
+approval: review `accept` records the approving reviewer/time and a
+`triage_approved` audit event, while `modify`/`reject` explicitly leave it
+unapproved and record `triage_not_approved`. The
 real ICH wrapper loads lazily. Its external `skp` code and weights are not
 in this repository, so a clean clone returns HTTP 503 for real analysis
 until those are installed. For a deterministic demo, Compose sets
@@ -722,8 +732,8 @@ curl http://localhost:8000/health
 ### 3-minute demo
 
 In the workstation, create a case, upload the synthetic slices, inspect the
-preview/metadata, run governed analysis, read the verification and draft
-report, complete human review, and inspect the audit trail. Every control is
+preview/metadata, run governed analysis, read the verification, triage
+proposal and draft report, complete human review, and inspect the audit trail. Every control is
 connected to the same FastAPI/PostgreSQL workflow; there is no separate
 frontend build or external CDN dependency.
 
@@ -750,8 +760,9 @@ curl http://localhost:8000/cases/CASE-0001/audit
 ```
 
 Review actions are `start`, `accept`, `modify`, and `reject`. Modify and
-reject require a reason. Human review is always required; verification does
-not make the output a diagnosis.
+reject require a reason and do not approve triage. Accept approves the
+triage proposal as part of the same transaction. Human review is always
+required; verification and triage do not make the output a diagnosis.
 
 ### Lean v1 limitations and roadmap
 
@@ -765,6 +776,8 @@ not make the output a diagnosis.
 - DICOM files remain on disk and are not part of the database transaction.
 - There is no migration framework yet; `INIT_DB=1` creates missing tables
   but does not alter existing tables.
+- Triage thresholds are transparent research-workflow rules, not clinically
+  validated urgency criteria.
 - Authentication, authorization, queues, GPU serving, Kubernetes and hosted
   real-patient-data deployment are out of scope for Lean v1.
 - Next steps: restart-state loader, migrations, real-weight deployment
