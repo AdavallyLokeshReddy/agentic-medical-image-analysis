@@ -220,9 +220,9 @@ def analyze_case(
     )
     case.add_human_review(review)
 
-    # CaseStatePersistence.save() is flush-only. Report and audit rows are
-    # added to the same session, then this function performs the only commit.
-    CaseStatePersistence(db).save(case)
+    # Save without committing: report and audit rows are added to the same
+    # session below, then this function performs the only commit.
+    CaseStatePersistence(db).save(case, commit=False)
     repo = MedicalCaseRepository(db)
     repo.add_report(
         report_id=report.report_id,
