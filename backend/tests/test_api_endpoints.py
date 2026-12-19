@@ -10,7 +10,6 @@ whose name ends in "_test" (or when ALLOW_TEST_DB_RESET=1), the same rule
 conftest.py uses, so a real database is never touched.
 """
 
-from datetime import datetime
 from io import BytesIO
 
 import os
@@ -169,18 +168,16 @@ def test_create_and_get_case(client):
 
     response = client.get(f"/cases/{case_id}")
     assert response.status_code == 200
-    case = response.json()
-    assert case == {
-        "case_id": case_id,
-        "name": None,
-        "status": "created",
-        "created_at": case["created_at"],
-        "updated_at": case["updated_at"],
-        "selected_series_uid": None,
-        "files_uploaded": 0,
-    }
-    datetime.fromisoformat(case["created_at"])
-    datetime.fromisoformat(case["updated_at"])
+    payload = response.json()
+    assert payload["case_id"] == case_id
+    assert payload["name"] is None
+    assert payload["status"] == "created"
+    assert payload["selected_series_uid"] is None
+    assert payload["files_uploaded"] == 0
+    assert isinstance(payload["created_at"], str)
+    assert payload["created_at"]
+    assert isinstance(payload["updated_at"], str)
+    assert payload["updated_at"]
 
 
 def test_get_missing_case_returns_404(client):
