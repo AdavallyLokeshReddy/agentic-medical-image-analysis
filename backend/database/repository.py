@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from database.models import (
@@ -41,9 +41,11 @@ class MedicalCaseRepository:
         body_region: str,
         clinical_question: str,
         status: str,
+        name: str | None = None,
     ) -> CaseModel:
         case = CaseModel(
             case_id=case_id,
+            name=name,
             modality=modality,
             body_region=body_region,
             clinical_question=clinical_question,
@@ -61,6 +63,50 @@ class MedicalCaseRepository:
         )
 
         return self.session.scalar(statement)
+
+    def list_cases(
+        self,
+        query: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[CaseModel], int]:
+        """Newest-first case history search by ID, name, or status text."""
+        conditions = []
+        if status:
+            conditions.append(CaseModel.status == status)
+        if query:
+            pattern = "%" + query.strip().lower().replace(
+                "\\", "\\\\"
+            ).replace("%", "\\%").replace("_", "\\_") + "%"
+            conditions.append(
+                or_(
+                    func.lower(CaseModel.case_id).like(pattern, escape="\\"),
+                    func.lower(func.coalesce(CaseModel.name, "")).like(
+                        pattern, escape="\\"
+                    ),
+                    func.lower(CaseModel.status).like(pattern, escape="\\"),
+                )
+            )
+        total = self.session.scalar(
+            select(func.count()).select_from(CaseModel).where(*conditions)
+        ) or 0
+        statement = (
+            select(CaseModel)
+            .where(*conditions)
+            .order_by(CaseModel.created_at.desc(), CaseModel.case_id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(self.session.scalars(statement).all()), int(total)
+
+    def latest_triage(self, case_id: str) -> TriageModel | None:
+        statement = (
+            select(TriageModel)
+            .where(TriageModel.case_id == case_id)
+            .order_by(TriageModel.created_at.desc())
+        )
+        return self.session.scalars(statement).first()
 
     def list_case_ids(self) -> list[str]:
         statement = select(CaseModel.case_id)

@@ -25,6 +25,14 @@ class CaseModel(Base):
         primary_key=True,
     )
 
+    # Optional human label for case history search. Not a patient name:
+    # the UI instructs users to use a research/demo label only.
+    name: Mapped[str | None] = mapped_column(
+        String(120),
+        nullable=True,
+        index=True,
+    )
+
     modality: Mapped[str] = mapped_column(
         String(50),
         nullable=False,

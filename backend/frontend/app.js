@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-const state={caseId:new URLSearchParams(location.search).get("case")||localStorage.getItem("governed-imaging-case")||"",status:"",files:[],analysis:null,report:null,review:null,triage:null,busy:false,previewUrl:""};
+const state={caseId:new URLSearchParams(location.search).get("case")||localStorage.getItem("governed-imaging-case")||"",status:"",files:[],analysis:null,report:null,review:null,triage:null,busy:false,previewUrl:"",historyOffset:0,historyTotal:0,historyLoading:false};
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const title=v=>String(v||"").replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase());
 const pct=v=>v==null||Number.isNaN(Number(v))?"—":`${(Number(v)*100).toFixed(1)}%`;
@@ -51,6 +51,7 @@ function renderSteps(){
 function renderCase(data){
   state.caseId=data.case_id;state.status=data.status;localStorage.setItem("governed-imaging-case",state.caseId);
   $("case-id").value=state.caseId;$("active-case").textContent=state.caseId;$("corner-case").textContent=state.caseId;
+  $("active-case-name").textContent=data.name||"";
   setStatus($("case-status"),state.status);$("fact-files").textContent=data.files_uploaded??"—";
   $("fact-series").textContent=data.selected_series_uid||"—";$("fact-series").title=data.selected_series_uid||"";
   renderSteps();renderControls();
@@ -146,6 +147,54 @@ async function refreshCase({quiet=false}={}){
   if(!quiet)notice(`Loaded ${state.caseId} · ${title(state.status)}.`,"success");
   renderControls();
 }
+
+const HISTORY_PAGE=10;
+function historyQuery(offset){
+  const params=new URLSearchParams({limit:String(HISTORY_PAGE),offset:String(offset)});
+  const q=$("history-search").value.trim(),status=$("history-status").value;
+  if(q)params.set("q",q);if(status)params.set("status",status);
+  return `/cases?${params}`;
+}
+function renderHistory(cases,append){
+  const list=$("history-list");
+  if(!append)list.innerHTML="";
+  if(!cases.length&&!append){list.innerHTML='<p class="history-empty">No cases match. Create a case or clear the search.</p>';return}
+  list.insertAdjacentHTML("beforeend",cases.map(c=>`
+    <button type="button" role="listitem" class="history-item${c.case_id===state.caseId?" active":""}" data-case-id="${esc(c.case_id)}" aria-label="Open ${esc(c.name||c.case_id)}">
+      <span class="h-top"><span class="h-name">${esc(c.name||"Unnamed case")}</span><span class="status ${statusClass(c.status)}">${esc(title(c.status))}</span></span>
+      <span class="h-id mono">${esc(c.case_id)} · ${c.created_at?new Date(c.created_at).toLocaleDateString():"—"}</span>
+      <span class="h-sub"><span>${esc(c.files_uploaded??0)} file(s)</span>${c.triage?`<span>Triage: ${esc(title(c.triage.level))} (${esc(title(c.triage.approval_state))})</span>`:"<span>No triage yet</span>"}<span>${c.report_available?"Report ready":"No report"}</span>${c.review?`<span>Review: ${esc(title(c.review.decision||c.review.status))}</span>`:""}</span>
+    </button>`).join(""));
+  list.querySelectorAll(".history-item").forEach(el=>el.onclick=()=>openCase(el.dataset.caseId,el));
+}
+async function loadHistory({append=false}={}){
+  if(state.historyLoading)return;state.historyLoading=true;
+  const meta=$("history-meta");if(!append)meta.textContent="Loading history…";
+  try{
+    const offset=append?state.historyOffset:0;
+    const data=await api(historyQuery(offset));
+    state.historyTotal=data.total;state.historyOffset=offset+data.cases.length;
+    renderHistory(data.cases,append);
+    meta.textContent=data.total?`Showing ${state.historyOffset} of ${data.total} case(s), newest first.`:"No cases yet.";
+    $("history-more").hidden=!data.has_more;
+  }catch(error){
+    $("history-list").innerHTML=`<p class="history-error">History unavailable: ${esc(error.message)}</p>`;
+    meta.textContent="";$("history-more").hidden=true;
+  }finally{state.historyLoading=false}
+}
+async function openCase(id,button){
+  if(!id)return;state.caseId=id;
+  try{await run(button,"Loading",()=>refreshCase())}
+  catch{state.caseId="";localStorage.removeItem("governed-imaging-case");renderControls()}
+  loadHistory();
+}
+let historyTimer=null;
+$("history-search").addEventListener("input",()=>{clearTimeout(historyTimer);historyTimer=setTimeout(()=>loadHistory(),300)});
+$("history-search").addEventListener("keydown",e=>{if(e.key==="Enter")loadHistory()});
+$("history-search-btn").onclick=()=>loadHistory();
+$("history-status").onchange=()=>loadHistory();
+$("history-refresh").onclick=()=>loadHistory();
+$("history-more").onclick=()=>loadHistory({append:true});
 async function health(){
   try{const data=await api("/health");$("health").className="health ok";$("health").innerHTML=`<i></i>API ${esc(data.status)} · v${esc(data.version)}`}
   catch{$("health").className="health bad";$("health").innerHTML="<i></i>API unavailable"}
@@ -158,8 +207,8 @@ function chooseFiles(fileList){
   renderControls();
 }
 
-$("create-case").onclick=async e=>{try{await run(e.currentTarget,"Creating",async()=>{const data=await api("/cases",{method:"POST"});state.analysis=null;state.report=null;state.review=null;state.triage=null;$("triage").hidden=true;$("analysis-result").hidden=true;$("analysis-empty").hidden=false;$("report").hidden=true;$("report-empty").hidden=false;$("preview").hidden=true;$("viewer-empty").hidden=false;renderCase({...data,files_uploaded:0,selected_series_uid:null});await refreshCase({quiet:true});notice(`Created ${data.case_id}. Upload one CT DICOM series next.`,"success")})}catch{}};
-$("load-case").onclick=async e=>{const id=$("case-id").value.trim();if(!id)return notice("Enter a case ID, for example CASE-0001.","info");state.caseId=id;try{await run(e.currentTarget,"Loading",()=>refreshCase())}catch{state.caseId="";localStorage.removeItem("governed-imaging-case");renderControls()}};
+$("create-case").onclick=async e=>{try{await run(e.currentTarget,"Creating",async()=>{const data=await api("/cases",{method:"POST",body:JSON.stringify({name:$("case-name").value.trim()||null})});state.analysis=null;state.report=null;state.review=null;state.triage=null;$("triage").hidden=true;$("analysis-result").hidden=true;$("analysis-empty").hidden=false;$("report").hidden=true;$("report-empty").hidden=false;$("preview").hidden=true;$("viewer-empty").hidden=false;renderCase({...data,files_uploaded:0,selected_series_uid:null});await refreshCase({quiet:true});notice(`Created ${data.case_id}${data.name?` · ${data.name}`:""}. Upload one CT DICOM series next.`,"success");loadHistory()})}catch{}};
+$("load-case").onclick=e=>{const id=$("case-id").value.trim();if(!id)return notice("Enter a case ID, for example CASE-0001.","info");openCase(id,e.currentTarget)};
 $("case-id").addEventListener("keydown",e=>{if(e.key==="Enter")$("load-case").click()});
 $("refresh-case").onclick=async e=>{try{await run(e.currentTarget,"Refreshing",()=>refreshCase())}catch{}};
 $("refresh-audit").onclick=async e=>{try{await run(e.currentTarget,"Refreshing",async()=>{const data=await api(`/cases/${encodeURIComponent(state.caseId)}/audit`);renderAudit(data.events||[]);notice("Audit trail refreshed.","success")})}catch{}};
@@ -171,8 +220,8 @@ input.onchange=()=>chooseFiles(input.files);
 ["dragleave","drop"].forEach(name=>drop.addEventListener(name,e=>{e.preventDefault();drop.classList.remove("drag")}));
 drop.addEventListener("drop",e=>chooseFiles(e.dataTransfer.files));
 $("clear-files").onclick=()=>{state.files=[];input.value="";$("file-summary").textContent="No files selected";renderControls()};
-$("upload").onclick=async e=>{try{await run(e.currentTarget,"Uploading",async()=>{const form=new FormData();state.files.forEach(f=>form.append("files",f));const data=await api(`/cases/${encodeURIComponent(state.caseId)}/upload`,{method:"POST",body:form});state.files=[];input.value="";$("file-summary").textContent=`Uploaded ${data.uploaded_count} file(s)`;await refreshCase({quiet:true});notice(`Validated and uploaded ${data.uploaded_count} DICOM slice(s). Case is ready for analysis.`,"success")})}catch{}};
-$("analyze").onclick=async e=>{try{await run(e.currentTarget,"Analysing",async()=>{const result=await api(`/cases/${encodeURIComponent(state.caseId)}/analyze`,{method:"POST",body:JSON.stringify({})});renderAnalysis(result);await refreshCase({quiet:true});renderAnalysis(result);notice(`Analysis verified. ${title(result.triage?.level||"Triage")} triage proposal created; human approval is required.`,"success")})}catch{await refreshCase({quiet:true}).catch(()=>{})}};
+$("upload").onclick=async e=>{try{await run(e.currentTarget,"Uploading",async()=>{const form=new FormData();state.files.forEach(f=>form.append("files",f));const data=await api(`/cases/${encodeURIComponent(state.caseId)}/upload`,{method:"POST",body:form});state.files=[];input.value="";$("file-summary").textContent=`Uploaded ${data.uploaded_count} file(s)`;await refreshCase({quiet:true});notice(`Validated and uploaded ${data.uploaded_count} DICOM slice(s). Case is ready for analysis.`,"success");loadHistory()})}catch{}};
+$("analyze").onclick=async e=>{try{await run(e.currentTarget,"Analysing",async()=>{const result=await api(`/cases/${encodeURIComponent(state.caseId)}/analyze`,{method:"POST",body:JSON.stringify({})});renderAnalysis(result);await refreshCase({quiet:true});renderAnalysis(result);notice(`Analysis verified. ${title(result.triage?.level||"Triage")} triage proposal created; human approval is required.`,"success");loadHistory()})}catch{await refreshCase({quiet:true}).catch(()=>{})}};
 async function review(action,button){
   const reviewer=$("reviewer").value.trim(),reason=$("reason").value.trim();
   if(action!=="start"&&!reviewer)return notice("Reviewer ID is required to complete review.","info");
@@ -181,7 +230,7 @@ async function review(action,button){
     const payload={reviewer_id:reviewer||null,reason:reason||null,comments:$("comments").value.split("\n").map(x=>x.trim()).filter(Boolean),modified_observations:$("modified").value.split("\n").map(x=>x.trim()).filter(Boolean).map(observation=>({observation}))};
     const result=await api(`/cases/${encodeURIComponent(state.caseId)}/review/${action}`,{method:"POST",body:JSON.stringify(payload)});
     renderReview(result);await refreshCase({quiet:true});renderReview(result);
-    notice(action==="start"?"Human review started and recorded in the audit trail.":`Review completed: ${title(result.decision)}.`,"success");
+    notice(action==="start"?"Human review started and recorded in the audit trail.":`Review completed: ${title(result.decision)}.`,"success");loadHistory();
   })}catch{}
 }
 $("review-start").onclick=e=>review("start",e.currentTarget);
@@ -189,8 +238,8 @@ $("review-accept").onclick=e=>review("accept",e.currentTarget);
 $("review-modify").onclick=e=>review("modify",e.currentTarget);
 $("review-reject").onclick=e=>review("reject",e.currentTarget);
 document.addEventListener("keydown",e=>{
-  if(e.target.matches("input,textarea")||e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.target.matches("input,textarea,select")||e.metaKey||e.ctrlKey||e.altKey)return;
   if(e.key.toLowerCase()==="n")$("create-case").click();
   if(e.key.toLowerCase()==="a"&&!$("analyze").disabled)$("analyze").click();
 });
-(async()=>{await health();if(state.caseId){$("case-id").value=state.caseId;await refreshCase({quiet:true}).catch(()=>{state.caseId="";localStorage.removeItem("governed-imaging-case");renderControls()})}renderControls()})();
+(async()=>{await health();loadHistory();if(state.caseId){$("case-id").value=state.caseId;await refreshCase({quiet:true}).catch(()=>{state.caseId="";localStorage.removeItem("governed-imaging-case");renderControls()})}renderControls()})();

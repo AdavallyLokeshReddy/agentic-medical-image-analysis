@@ -731,7 +731,8 @@ curl http://localhost:8000/health
 
 ### 3-minute demo
 
-In the workstation, create a case, upload the synthetic slices, inspect the
+In the workstation, create a case (optionally named with a research/demo
+label — never a patient name), upload the synthetic slices, inspect the
 preview/metadata, run governed analysis, read the verification, triage
 proposal and draft report, complete human review, and inspect the audit trail. Every control is
 connected to the same FastAPI/PostgreSQL workflow; there is no separate
@@ -742,8 +743,12 @@ run the equivalent API workflow:
 
 ```bash
 python scripts/make_synthetic_dicom.py
-curl -X POST http://localhost:8000/cases
+curl -X POST http://localhost:8000/cases \
+  -H 'Content-Type: application/json' -d '{"name":"Morning demo batch"}'
 # Use the returned case_id below; a fresh database returns CASE-0001.
+# Case history (newest first; search by ID, name, or status):
+curl 'http://localhost:8000/cases?q=morning&limit=20&offset=0'
+curl 'http://localhost:8000/cases?status=completed' 
 curl -X POST http://localhost:8000/cases/CASE-0001/upload \
   -F files=@demo-data/slice-1.dcm \
   -F files=@demo-data/slice-2.dcm
@@ -757,6 +762,8 @@ curl -X POST http://localhost:8000/cases/CASE-0001/review/accept \
   -H 'Content-Type: application/json' \
   -d '{"reviewer_id":"reviewer-1","comments":["Reviewed demo output."]}'
 curl http://localhost:8000/cases/CASE-0001/audit
+# Tomorrow: reopen from history search, or load the case ID directly.
+curl http://localhost:8000/cases/CASE-0001/analysis
 ```
 
 Review actions are `start`, `accept`, `modify`, and `reject`. Modify and
@@ -774,8 +781,15 @@ required; verification and triage do not make the output a diagnosis.
   can continue after an API restart. Rebuilding the full runtime
   `CaseState` from PostgreSQL remains v1.1 work.
 - DICOM files remain on disk and are not part of the database transaction.
-- There is no migration framework yet; `INIT_DB=1` creates missing tables
-  but does not alter existing tables.
+- There is no migration framework yet. `INIT_DB=1` creates missing tables
+  and applies one additive migration: it adds the nullable `cases.name`
+  column to pre-existing databases (`ALTER TABLE cases ADD COLUMN name
+  VARCHAR(120)`), leaving existing rows with `NULL`. Run it once when
+  upgrading an existing database.
+- Case history is shared, not per-user: there are no accounts yet, so
+  anyone who can reach the API can list/search cases. Summaries expose
+  only ID, label, status, timestamps, file count, triage/review state and
+  report availability — never DICOM data or report bodies.
 - Triage thresholds are transparent research-workflow rules, not clinically
   validated urgency criteria.
 - Authentication, authorization, queues, GPU serving, Kubernetes and hosted

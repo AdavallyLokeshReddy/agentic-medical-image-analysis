@@ -1,6 +1,6 @@
 import os
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 
@@ -45,3 +45,15 @@ def init_db() -> None:
     from database.models import Base
 
     Base.metadata.create_all(bind=engine)
+
+    # Additive migration for databases created before case names existed.
+    # create_all() never alters existing tables, so add the nullable
+    # column explicitly. Safe to run repeatedly; existing rows get NULL.
+    inspector = inspect(engine)
+    if "cases" in inspector.get_table_names():
+        columns = {c["name"] for c in inspector.get_columns("cases")}
+        if "name" not in columns:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("ALTER TABLE cases ADD COLUMN name VARCHAR(120)")
+                )
