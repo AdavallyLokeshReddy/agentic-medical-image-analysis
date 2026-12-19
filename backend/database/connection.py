@@ -1,4 +1,5 @@
 import os
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
@@ -6,17 +7,35 @@ from sqlalchemy.orm import sessionmaker
 
 # PostgreSQL connection settings.
 # Keep the password outside the source code.
-DATABASE_URL = os.getenv(
+def normalize_database_url(url: str) -> str:
+    """Accept Neon/Render URLs and enforce TLS for hosted PostgreSQL."""
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if parsed.scheme.startswith("postgresql") and host not in {"", "localhost", "127.0.0.1", "postgres"}:
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        query.setdefault("sslmode", "require")
+        # Neon pooled endpoints already pool server-side; keep app pool tiny.
+        url = urlunparse(parsed._replace(query=urlencode(query)))
+    return url
+
+
+DATABASE_URL = normalize_database_url(os.getenv(
     "DATABASE_URL",
     "postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/agentic_medical_ai",
-)
+))
 
-
-# SQLAlchemy engine.
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-)
+_engine_kwargs = {"pool_pre_ping": True, "pool_recycle": 300}
+if DATABASE_URL.startswith("postgresql"):
+    _engine_kwargs.update(
+        pool_size=int(os.getenv("DB_POOL_SIZE", "2")),
+        max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "2")),
+        pool_timeout=30,
+    )
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 
 
 # Database session factory.
