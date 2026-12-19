@@ -117,14 +117,22 @@ def test_review_required_evidence_requires_review():
     )
 
     assert report.status == ReportStatus.REQUIRES_REVIEW
-    assert len(report.observations) == 0
+    # Review-required evidence is visible, but only as UNVERIFIED.
+    assert len(report.observations) == 1
+    observation = report.observations[0]
+    assert observation.evidence_id == "E003"
+    assert observation.unverified is True
+    assert observation.verification_status == "requires_review"
+    assert "UNVERIFIED" in observation.claim
+    assert "not a verified finding or diagnosis" in observation.claim
+    assert "E003" in observation.claim
 
     assert "E003" in report.evidence_references
     assert len(report.uncertainty) == 1
     assert report.human_review_required is True
 
 
-def test_mixed_evidence_only_valid_evidence_becomes_observation():
+def test_mixed_evidence_valid_verified_review_unverified():
     case = make_case()
 
     valid = make_evidence(
@@ -156,11 +164,50 @@ def test_mixed_evidence_only_valid_evidence_becomes_observation():
 
     assert report.status == ReportStatus.REQUIRES_REVIEW
 
-    assert len(report.observations) == 1
+    assert len(report.observations) == 2
     assert report.observations[0].evidence_id == "E004"
+    assert report.observations[0].unverified is False
+    assert report.observations[0].verification_status == "verified"
+    assert report.observations[1].evidence_id == "E005"
+    assert report.observations[1].unverified is True
+    assert report.observations[1].verification_status == "requires_review"
 
     assert "E005" in report.evidence_references
     assert "E006" not in report.evidence_references
+
+
+def test_unverified_observation_includes_probability_subtypes_stub():
+    case = make_case()
+    evidence = make_evidence(
+        "E014",
+        "ICH research model output requires human review.",
+        EvidenceStatus.REQUIRES_REVIEW,
+    )
+    evidence.confidence = 0.91
+    evidence.output = {
+        "prediction": {
+            "any_probability": 0.91,
+            "subtype_probabilities": {"subdural": 0.84, "epidural": 0.01},
+        },
+        "evidence": {"model": "demo-stub"},
+        "warnings": [
+            "Demo stub output only; not a model prediction or diagnosis."
+        ],
+    }
+    case.add_evidence(evidence)
+
+    report = create_structured_draft_report(case, report_id="REPORT-012")
+
+    assert report.status == ReportStatus.REQUIRES_REVIEW
+    claim = report.observations[0].claim
+    assert "UNVERIFIED" in claim
+    assert "0.910" in claim
+    assert "subdural 0.840" in claim
+    assert "Demo stub output only" in claim
+    assert "Human review is required" in claim
+    data = report.to_dict()
+    assert data["observations"][0]["unverified"] is True
+    assert data["observations"][0]["verification_status"] == "requires_review"
 
 
 def test_no_eligible_evidence_blocks_report():

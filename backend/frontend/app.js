@@ -117,7 +117,7 @@ function renderReport(report){
   $("report-id").textContent=report.report_id||"Report";setStatus($("report-status"),report.status);
   $("report-question").textContent=report.clinical_question||"—";
   const observations=report.observations||[];
-  $("observations").innerHTML=observations.length?observations.map(o=>`<div class="observation"><p>${esc(o.claim)}</p><small>Confidence ${pct(o.confidence)} · Supporting slices ${(o.supporting_slices||[]).join(", ")||"—"} · Evidence ${esc(o.evidence_id)}</small></div>`).join(""):'<p>No verified observations are eligible for the draft.</p>';
+  $("observations").innerHTML=observations.length?observations.map(o=>`<div class="observation">${o.unverified?'<p><strong>UNVERIFIED — requires human review</strong></p>':""}<p>${esc(o.claim)}</p><small>Confidence ${pct(o.confidence)} · Supporting slices ${(o.supporting_slices||[]).join(", ")||"—"} · Evidence ${esc(o.evidence_id)}${o.verification_status?` · Verification ${esc(o.verification_status)}`:""}</small></div>`).join(""):'<p>No observations are eligible for the draft.</p>';
   const limits=[...(report.uncertainty||[]),...(report.limitations||[]),"Research prototype output; human review is required and this is not a diagnosis."];
   $("limitations").innerHTML=[...new Set(limits)].map(x=>`<li>${esc(x)}</li>`).join("");
 }
