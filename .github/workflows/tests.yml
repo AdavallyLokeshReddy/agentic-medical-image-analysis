@@ -35,7 +35,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - name: Install CPU PyTorch
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+        run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: Run tests
