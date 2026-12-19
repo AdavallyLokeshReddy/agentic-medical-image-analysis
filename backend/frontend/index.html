@@ -26,11 +26,13 @@
   <aside class="rail" aria-label="Case workflow">
     <section class="panel intake">
       <div class="panel-head"><span>01</span><h2>Case intake</h2></div>
-      <button id="create-case" class="primary wide">Create new case <kbd>N</kbd></button>
+      <label for="case-name">Case name <small>optional research label — not a patient name</small></label>
+      <input id="case-name" placeholder="e.g. Demo head CT — morning batch" maxlength="120" autocomplete="off">
+      <button id="create-case" class="primary wide" style="margin-top:12px">Create new case <kbd>N</kbd></button>
       <label for="case-id">Open existing case</label>
       <div class="inline"><input id="case-id" placeholder="CASE-0001" autocomplete="off" spellcheck="false"><button id="load-case">Load</button></div>
       <div class="case-summary" aria-live="polite">
-        <div><small>ACTIVE CASE</small><strong id="active-case">None selected</strong></div>
+        <div><small>ACTIVE CASE</small><strong id="active-case">None selected</strong><small id="active-case-name" class="case-name-line"></small></div>
         <span id="case-status" class="status neutral">No case</span>
       </div>
       <dl class="facts">
@@ -38,6 +40,24 @@
         <div><dt>Files in series</dt><dd id="fact-files">—</dd></div>
         <div><dt>Selected series</dt><dd id="fact-series" class="mono truncate">—</dd></div>
       </dl>
+    </section>
+
+
+    <section class="panel history" aria-label="Case history">
+      <div class="panel-head"><span>01B</span><h2>Case history</h2><button id="history-refresh" type="button">Refresh</button></div>
+      <label for="history-search">Search by name, case ID or status</label>
+      <div class="inline"><input id="history-search" placeholder="Search history…" autocomplete="off" spellcheck="false"><button id="history-search-btn" type="button">Search</button></div>
+      <label for="history-status">Status</label>
+      <select id="history-status">
+        <option value="">All statuses</option>
+        <option value="created">Created</option>
+        <option value="uploaded">Uploaded</option>
+        <option value="requires_review">Requires review</option>
+        <option value="completed">Completed</option>
+      </select>
+      <p id="history-meta" class="history-meta" aria-live="polite">Loading history…</p>
+      <div id="history-list" class="history-list" role="list"></div>
+      <button id="history-more" class="wide" type="button" hidden>Load more</button>
     </section>
 
     <section class="panel">

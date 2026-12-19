@@ -20,6 +20,12 @@ def test_frontend_shell_and_assets_are_served():
     assert "GOVERNED TRIAGE PROPOSAL" in page.text
     assert "not a diagnosis" in page.text
     assert 'id="audit"' in page.text
+    assert 'id="case-name"' in page.text
+    assert 'id="history-search"' in page.text
+    assert 'id="history-status"' in page.text
+    assert 'id="history-list"' in page.text
+    assert "Case history" in page.text
+    assert "not a patient name" in page.text
 
     css = client.get("/app/styles.css")
     js = client.get("/app/app.js")
@@ -37,7 +43,7 @@ def test_frontend_is_connected_to_real_workflow_endpoints():
     js = client.get("/app/app.js").text
     for fragment in [
         'api("/health")',
-        'api("/cases",{method:"POST"})',
+        'api("/cases",{method:"POST",body:JSON.stringify({name:',
         "/upload",
         "/series",
         "/image-info",
@@ -56,6 +62,11 @@ def test_frontend_is_connected_to_real_workflow_endpoints():
         "triage-approval",
         "approval_state",
         "pending_human_approval",
+        "loadHistory",
+        "historyQuery",
+        "/cases?",
+        "history-item",
+        "openCase",
     ]:
         assert fragment in js
 

@@ -281,3 +281,65 @@ def test_modify_or_reject_does_not_approve_triage(workflow, action):
     actions = [event.action for event in repo.list_audit_events(case_id)]
     assert "triage_not_approved" in actions
     assert "triage_approved" not in actions
+
+
+def test_case_history_named_search_list_and_tomorrow_reload(workflow):
+    client, _ = workflow
+    named = client.post("/cases", json={"name": "  Morning   demo batch "})
+    assert named.status_code == 200, named.text
+    assert named.json()["name"] == "Morning demo batch"
+    case_id = named.json()["case_id"]
+    other_id = create_case(client)  # unnamed, existing no-body flow still works
+
+    upload_series(client, case_id)
+    assert client.post(f"/cases/{case_id}/analyze", json={}).status_code == 200
+    review = client.post(
+        f"/cases/{case_id}/review/accept",
+        json={"reviewer_id": "reviewer-history"},
+    )
+    assert review.status_code == 200, review.text
+
+    # Search by name (case-insensitive), by ID fragment, and by status.
+    by_name = client.get("/cases", params={"q": "morning DEMO"})
+    assert by_name.status_code == 200, by_name.text
+    assert [c["case_id"] for c in by_name.json()["cases"]] == [case_id]
+    summary = by_name.json()["cases"][0]
+    assert summary["name"] == "Morning demo batch"
+    assert summary["status"] == "completed"
+    assert summary["files_uploaded"] > 0
+    assert summary["triage"]["level"] == "urgent"
+    assert summary["triage"]["approval_state"] == "approved"
+    assert summary["review"] == {"status": "completed", "decision": "accept"}
+    assert summary["report_available"] is True
+    assert "clinical_question" not in summary
+    assert "report" not in summary
+
+    by_status = client.get("/cases", params={"status": "created"})
+    assert [c["case_id"] for c in by_status.json()["cases"]] == [other_id]
+
+    # Newest first + pagination.
+    page1 = client.get("/cases", params={"limit": 1, "offset": 0}).json()
+    page2 = client.get("/cases", params={"limit": 1, "offset": 1}).json()
+    assert page1["total"] == 2 and page1["has_more"] is True
+    assert page1["cases"][0]["case_id"] == other_id
+    assert page2["cases"][0]["case_id"] == case_id
+    assert page2["has_more"] is False
+
+    # Tomorrow simulation: fresh load by ID returns full history.
+    reloaded = client.get(f"/cases/{case_id}")
+    assert reloaded.json()["name"] == "Morning demo batch"
+    analysis = client.get(f"/cases/{case_id}/analysis").json()
+    assert analysis["triage"]["approval_state"] == "approved"
+    assert client.get(f"/cases/{case_id}/report").status_code == 200
+    actions = [
+        e["action"]
+        for e in client.get(f"/cases/{case_id}/audit").json()["events"]
+    ]
+    assert actions[-1] == "triage_approved"
+
+    # Validation limits.
+    assert client.get("/cases", params={"limit": 0}).status_code == 422
+    assert client.get("/cases", params={"limit": 101}).status_code == 422
+    assert client.post(
+        "/cases", json={"name": "x" * 121}
+    ).status_code == 422

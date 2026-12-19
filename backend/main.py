@@ -8,10 +8,10 @@ from typing import Optional
 
 import numpy as np
 import pydicom
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -83,9 +83,27 @@ DEFAULT_CLINICAL_QUESTION = (
 # PYDANTIC MODELS
 # ============================================================
 
+class CaseCreateRequest(BaseModel):
+    """Optional human label for finding the case in history later.
+
+    Research/demo label only — never a patient name or identifier.
+    """
+
+    name: Optional[str] = Field(default=None, max_length=120)
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value):
+        if value is None:
+            return None
+        cleaned = " ".join(str(value).split())
+        return cleaned or None
+
+
 class CaseCreateResponse(BaseModel):
     case_id: str
     status: str
+    name: Optional[str] = None
 
 
 class AnalyzeRequest(BaseModel):
@@ -498,7 +516,8 @@ def ui_redirect():
     "/cases",
     response_model=CaseCreateResponse
 )
-def create_case(db: Session = Depends(get_db)):
+def create_case(payload: CaseCreateRequest | None = Body(default=None), db: Session = Depends(get_db)):
+    case_name = payload.name if payload else None
 
     repository = MedicalCaseRepository(db)
     audit = AuditService(db)
@@ -517,6 +536,7 @@ def create_case(db: Session = Depends(get_db)):
                 body_region=DEFAULT_BODY_REGION,
                 clinical_question=DEFAULT_CLINICAL_QUESTION,
                 status="created",
+                name=case_name,
             )
 
             audit.record_event(
@@ -532,6 +552,7 @@ def create_case(db: Session = Depends(get_db)):
                     "clinical_question": (
                         DEFAULT_CLINICAL_QUESTION
                     ),
+                    "has_name": bool(case_name),
                 },
             )
 
@@ -559,7 +580,68 @@ def create_case(db: Session = Depends(get_db)):
 
     return {
         "case_id": case_id,
-        "status": "created"
+        "status": "created",
+        "name": case_name,
+    }
+
+
+# ============================================================
+# CASE HISTORY LIST / SEARCH
+# ============================================================
+
+def _case_summary(repository: MedicalCaseRepository, case) -> dict:
+    """History summary only — no DICOM, report body, or clinical text."""
+    _series_uid, files_uploaded = case_file_summary(case.case_id)
+    triage = repository.latest_triage(case.case_id)
+    review = repository.latest_human_review(case.case_id)
+    report = repository.latest_report(case.case_id)
+    return {
+        "case_id": case.case_id,
+        "name": case.name,
+        "status": case.status,
+        "modality": case.modality,
+        "body_region": case.body_region,
+        "created_at": case.created_at.isoformat() if case.created_at else None,
+        "updated_at": case.updated_at.isoformat() if case.updated_at else None,
+        "files_uploaded": files_uploaded,
+        "triage": (
+            {
+                "level": triage.level,
+                "approval_state": (
+                    "approved" if triage.approved_by
+                    else "pending_human_approval"
+                ),
+                "approved_by": triage.approved_by,
+            }
+            if triage else None
+        ),
+        "review": (
+            {"status": review.status, "decision": review.decision}
+            if review else None
+        ),
+        "report_available": report is not None,
+    }
+
+
+@app.get("/cases")
+def list_cases(
+    q: Optional[str] = Query(default=None, max_length=120),
+    status: Optional[str] = Query(default=None, max_length=50),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """Search case history by case ID, name, or status; newest first."""
+    repository = MedicalCaseRepository(db)
+    rows, total = repository.list_cases(
+        query=q, status=status, limit=limit, offset=offset
+    )
+    return {
+        "cases": [_case_summary(repository, case) for case in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(rows) < total,
     }
 
 
@@ -584,7 +666,10 @@ def get_case(
 
     return {
         "case_id": case.case_id,
+        "name": case.name,
         "status": case.status,
+        "created_at": case.created_at.isoformat() if case.created_at else None,
+        "updated_at": case.updated_at.isoformat() if case.updated_at else None,
         "selected_series_uid": selected_series_uid,
         "files_uploaded": files_uploaded
     }
