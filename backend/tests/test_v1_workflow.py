@@ -152,6 +152,11 @@ def test_create_upload_analyze_report_review_and_audit_end_to_end(workflow):
     assert analyzed.status_code == 200, analyzed.text
     body = analyzed.json()
 
+    reloaded = client.get(f"/cases/{case_id}/analysis")
+    assert reloaded.status_code == 200, reloaded.text
+    assert reloaded.json()["detection_result"]["prediction"]["any_probability"] == 0.91
+    assert reloaded.json()["review"]["status"] == "pending"
+
     report = client.get(f"/cases/{case_id}/report")
     assert report.status_code == 200
     assert report.json()["report_id"] == body["report"]["report_id"]

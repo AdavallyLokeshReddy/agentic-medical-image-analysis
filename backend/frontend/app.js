@@ -1,0 +1,182 @@
+"use strict";
+const $=id=>document.getElementById(id);
+const state={caseId:new URLSearchParams(location.search).get("case")||localStorage.getItem("governed-imaging-case")||"",status:"",files:[],analysis:null,report:null,review:null,busy:false,previewUrl:""};
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const title=v=>String(v||"").replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase());
+const pct=v=>v==null||Number.isNaN(Number(v))?"—":`${(Number(v)*100).toFixed(1)}%`;
+const num=(v,d=1)=>v==null||Number.isNaN(Number(v))?"—":Number(v).toFixed(d);
+
+function notice(message,type="error"){
+  const el=$("notice");el.textContent=message;el.className=`notice ${type}`;el.hidden=false;
+  if(type==="success")setTimeout(()=>{if(el.textContent===message)el.hidden=true},4500);
+  el.scrollIntoView({behavior:"smooth",block:"nearest"});
+}
+function clearNotice(){$("notice").hidden=true}
+async function api(path,options={}){
+  const response=await fetch(path,{headers:options.body instanceof FormData?undefined:{"Content-Type":"application/json"},...options});
+  const type=response.headers.get("content-type")||"";
+  const body=type.includes("application/json")?await response.json().catch(()=>({})):await response.text();
+  if(!response.ok){
+    const detail=typeof body==="object"?(body.detail||body.message):body;
+    const hints={404:"Check the case ID or complete the previous workflow step.",409:"This action conflicts with the current case status.",503:"The real ICH runtime is unavailable. Install external skp/weights or use the labelled Compose demo stub."};
+    throw new Error(`${response.status}: ${detail||response.statusText}${hints[response.status]?" "+hints[response.status]:""}`);
+  }
+  return body;
+}
+async function run(button,label,fn){
+  if(state.busy)return;state.busy=true;clearNotice();
+  const old=button?.textContent;if(button){button.disabled=true;button.classList.add("loading");button.setAttribute("aria-busy","true")}
+  try{return await fn()}catch(error){notice(error.message||String(error));throw error}
+  finally{state.busy=false;if(button){button.classList.remove("loading");button.removeAttribute("aria-busy");button.textContent=old}renderControls()}
+}
+function statusClass(status){
+  if(["uploaded","passed","valid","completed","accept","draft"].includes(status))return"good";
+  if(["requires_review","pending","created"].includes(status))return"warn";
+  if(["failed","blocked","reject"].includes(status))return"bad";return"neutral";
+}
+function setStatus(el,status){el.textContent=status?title(status):"No case";el.className=`status ${statusClass(status)}`}
+function renderControls(){
+  const hasCase=Boolean(state.caseId),uploaded=state.status==="uploaded",reviewable=state.status==="requires_review";
+  $("upload").disabled=!hasCase||!state.files.length||state.busy||["requires_review","completed"].includes(state.status);
+  $("clear-files").disabled=!state.files.length||state.busy;
+  $("analyze").disabled=!uploaded||state.busy;
+  $("refresh-case").disabled=!hasCase||state.busy;$("refresh-audit").disabled=!hasCase||state.busy;$("refresh-report").disabled=!hasCase||state.busy;
+  ["review-start","review-accept","review-modify","review-reject"].forEach(id=>$(id).disabled=!reviewable||state.busy);
+  $("analysis-empty").textContent=!hasCase?"Create or load a case first.":state.status==="created"?"Upload a valid CT series to enable analysis.":uploaded?"Ready. Analysis will create evidence, verification, a draft report and a pending human review.":state.status==="requires_review"?"Analysis complete. Human review is now required; repeat analysis is blocked.":"Workflow completed. Analysis and review are locked.";
+}
+function renderSteps(){
+  const order={created:0,uploaded:1,requires_review:2,completed:3};const current=order[state.status]??-1;
+  document.querySelectorAll("#steps li").forEach((li,index)=>{li.className=index<current||state.status==="completed"&&index===3?"done":index===current?"current":""});
+}
+function renderCase(data){
+  state.caseId=data.case_id;state.status=data.status;localStorage.setItem("governed-imaging-case",state.caseId);
+  $("case-id").value=state.caseId;$("active-case").textContent=state.caseId;$("corner-case").textContent=state.caseId;
+  setStatus($("case-status"),state.status);$("fact-files").textContent=data.files_uploaded??"—";
+  $("fact-series").textContent=data.selected_series_uid||"—";$("fact-series").title=data.selected_series_uid||"";
+  renderSteps();renderControls();
+}
+function renderSeries(data){
+  const rows=data.series||[];$("series-wrap").hidden=!rows.length;
+  $("series-body").innerHTML=rows.map(s=>`<tr><td class="mono" title="${esc(s.series_instance_uid)}">${esc(String(s.series_instance_uid).slice(-18))}</td><td>${esc(s.series_description||"CT series")}</td><td>${esc(s.slice_count)}</td><td>${s.selected?'<span class="status good">Selected</span>':'<span class="status">Stored</span>'}</td></tr>`).join("");
+  if(rows.length)$("viewer-title").textContent=rows.find(s=>s.selected)?.series_description||"Uploaded CT series";
+}
+function renderMetadata(series,ct,image){
+  const spacing=series?.voxel_spacing;
+  const values=[
+    series?.volume_shape?series.volume_shape.join(" × "):"—",
+    spacing?`${num(spacing.slice_spacing_mm,2)} × ${num(spacing.row_spacing_mm,2)} × ${num(spacing.column_spacing_mm,2)} mm`:"—",
+    ct?`${num(ct.hu_min,0)} to ${num(ct.hu_max,0)} HU`:"—",
+    ct?`${num(ct.hu_mean,1)} HU`:"—",
+    series?title(series.series_status):image?"Loaded":"—"
+  ];
+  document.querySelectorAll("#metadata strong").forEach((el,i)=>{el.textContent=values[i];el.title=values[i]});
+  if(image)$("slice-label").textContent=`${image.slice_count} slices · ${image.rows} × ${image.columns}`;
+}
+async function loadPreview(){
+  if(!state.caseId)return;
+  const response=await fetch(`/cases/${encodeURIComponent(state.caseId)}/preview?t=${Date.now()}`);
+  if(!response.ok)return;
+  const blob=await response.blob();if(state.previewUrl)URL.revokeObjectURL(state.previewUrl);
+  state.previewUrl=URL.createObjectURL(blob);const img=$("preview");img.src=state.previewUrl;img.hidden=false;$("viewer-empty").hidden=true;$("viewer").classList.remove("empty");
+  $("corner-slice").textContent=`Slice ${Number(response.headers.get("X-Slice-Index")||0)+1} / ${response.headers.get("X-Slice-Count")||"—"}`;
+}
+function renderAnalysis(result){
+  state.analysis=result;$("analysis-empty").hidden=true;$("analysis-result").hidden=false;
+  const prediction=result.detection_result?.prediction||{};const evidence=result.evidence?.[0]||{};
+  $("any-probability").textContent=pct(prediction.any_probability??evidence.confidence);
+  setStatus($("evidence-status"),evidence.status||"recorded");
+  const subtypes=prediction.subtype_probabilities||prediction.subtypes||{};
+  $("subtypes").innerHTML=Object.entries(subtypes).sort((a,b)=>b[1]-a[1]).map(([name,value])=>`<div class="subtype"><span>${esc(name.replaceAll("_"," "))}</span><span class="bar"><i style="width:${Math.max(0,Math.min(100,Number(value)*100))}%"></i></span><b>${pct(value)}</b></div>`).join("")||'<p class="empty-copy">No subtype probabilities returned.</p>';
+  const verification=result.verification||{};$("verification-status").textContent=title(verification.status||"recorded");
+  const formatCheck=x=>typeof x==="string"?x:[x.name?title(x.name):"",x.status?`(${x.status})`:"",x.message||""].filter(Boolean).join(" ");
+  const checks=[...(verification.checks||[]).map(formatCheck),...(verification.failed_checks||[]).map(x=>`Failed: ${formatCheck(x)}`)];
+  $("checks").innerHTML=checks.length?checks.map(x=>`<li>${esc(x)}</li>`).join(""):"<li>Verification record persisted.</li>";
+  const warnings=[...(verification.warnings||[]),...(result.detection_result?.warnings||[])];
+  $("warnings").hidden=!warnings.length;$("warnings").innerHTML=warnings.map(x=>`<p>${esc(x)}</p>`).join("");
+  $("stub-warning").hidden=!(result.detection_result?.evidence?.model==="demo-stub"||warnings.some(x=>String(x).toLowerCase().includes("demo stub")));
+  if(result.report)renderReport(result.report);
+  if(result.review)renderReview(result.review);
+}
+function renderReport(report){
+  state.report=report;$("report-empty").hidden=true;$("report").hidden=false;
+  $("report-id").textContent=report.report_id||"Report";setStatus($("report-status"),report.status);
+  $("report-question").textContent=report.clinical_question||"—";
+  const observations=report.observations||[];
+  $("observations").innerHTML=observations.length?observations.map(o=>`<div class="observation"><p>${esc(o.claim)}</p><small>Confidence ${pct(o.confidence)} · Supporting slices ${(o.supporting_slices||[]).join(", ")||"—"} · Evidence ${esc(o.evidence_id)}</small></div>`).join(""):'<p>No verified observations are eligible for the draft.</p>';
+  const limits=[...(report.uncertainty||[]),...(report.limitations||[]),"Research prototype output; human review is required and this is not a diagnosis."];
+  $("limitations").innerHTML=[...new Set(limits)].map(x=>`<li>${esc(x)}</li>`).join("");
+}
+function renderReview(review){
+  state.review=review;setStatus($("review-state"),review.decision||review.status);
+  if(review.reviewer_id)$("reviewer").value=review.reviewer_id;
+  $("review-result").innerHTML=review.status==="completed"
+    ?`<strong>${esc(title(review.decision))}</strong> by ${esc(review.reviewer_id)}${review.intervention_reason?` — ${esc(review.intervention_reason)}`:""}`
+    :`Pending review <span class="mono">${esc(review.review_id)}</span>${review.started_at?" · started":""}.`;
+}
+function renderAudit(events){
+  $("audit").innerHTML=events.length?events.map(e=>`<div class="audit-event"><i></i><div><strong>${esc(title(e.action))}</strong><p>${esc(e.actor_type)}${e.actor_id?` · ${esc(e.actor_id)}`:""} · ${esc(e.entity_type)} <span class="mono">${esc(e.entity_id)}</span></p></div><time datetime="${esc(e.timestamp||"")}">${e.timestamp?new Date(e.timestamp).toLocaleString():"—"}</time></div>`).join(""):'<p class="empty-copy">No audit events recorded.</p>';
+}
+async function refreshCase({quiet=false}={}){
+  if(!state.caseId)return;
+  const id=encodeURIComponent(state.caseId);const data=await api(`/cases/${id}`);renderCase(data);
+  const [series,audit]=await Promise.all([api(`/cases/${id}/series`),api(`/cases/${id}/audit`)]);
+  renderSeries(series);renderAudit(audit.events||[]);
+  if(data.files_uploaded>0){
+    const [image,ct,seriesInfo]=await Promise.all([
+      api(`/cases/${id}/image-info`).catch(()=>null),api(`/cases/${id}/ct-data`).catch(()=>null),api(`/cases/${id}/series-info`).catch(()=>null)
+    ]);
+    renderMetadata(seriesInfo,ct,image);await loadPreview();
+  }
+  const analysis=await api(`/cases/${id}/analysis`).catch(error=>{if(String(error.message).startsWith("404:"))return null;throw error});
+  if(analysis)renderAnalysis(analysis);
+  if(!quiet)notice(`Loaded ${state.caseId} · ${title(state.status)}.`,"success");
+  renderControls();
+}
+async function health(){
+  try{const data=await api("/health");$("health").className="health ok";$("health").innerHTML=`<i></i>API ${esc(data.status)} · v${esc(data.version)}`}
+  catch{$("health").className="health bad";$("health").innerHTML="<i></i>API unavailable"}
+}
+function chooseFiles(fileList){
+  state.files=[...fileList].filter(f=>f.name.toLowerCase().endsWith(".dcm"));
+  const rejected=fileList.length-state.files.length;
+  $("file-summary").textContent=state.files.length?`${state.files.length} DICOM file${state.files.length===1?"":"s"} · ${(state.files.reduce((a,f)=>a+f.size,0)/1048576).toFixed(2)} MB · ${state.files.slice(0,3).map(f=>f.name).join(", ")}${state.files.length>3?"…":""}`:"No valid .dcm files selected";
+  if(rejected)notice(`${rejected} non-DICOM file(s) ignored. Only .dcm files are accepted.`,"info");
+  renderControls();
+}
+
+$("create-case").onclick=async e=>{try{await run(e.currentTarget,"Creating",async()=>{const data=await api("/cases",{method:"POST"});state.analysis=null;state.report=null;state.review=null;$("analysis-result").hidden=true;$("analysis-empty").hidden=false;$("report").hidden=true;$("report-empty").hidden=false;$("preview").hidden=true;$("viewer-empty").hidden=false;renderCase({...data,files_uploaded:0,selected_series_uid:null});await refreshCase({quiet:true});notice(`Created ${data.case_id}. Upload one CT DICOM series next.`,"success")})}catch{}};
+$("load-case").onclick=async e=>{const id=$("case-id").value.trim();if(!id)return notice("Enter a case ID, for example CASE-0001.","info");state.caseId=id;try{await run(e.currentTarget,"Loading",()=>refreshCase())}catch{state.caseId="";localStorage.removeItem("governed-imaging-case");renderControls()}};
+$("case-id").addEventListener("keydown",e=>{if(e.key==="Enter")$("load-case").click()});
+$("refresh-case").onclick=async e=>{try{await run(e.currentTarget,"Refreshing",()=>refreshCase())}catch{}};
+$("refresh-audit").onclick=async e=>{try{await run(e.currentTarget,"Refreshing",async()=>{const data=await api(`/cases/${encodeURIComponent(state.caseId)}/audit`);renderAudit(data.events||[]);notice("Audit trail refreshed.","success")})}catch{}};
+$("refresh-report").onclick=async e=>{try{await run(e.currentTarget,"Reloading",async()=>{renderReport(await api(`/cases/${encodeURIComponent(state.caseId)}/report`));notice("Draft report reloaded from PostgreSQL.","success")})}catch{}};
+const drop=$("dropzone"),input=$("files");
+drop.onclick=()=>input.click();drop.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();input.click()}};
+input.onchange=()=>chooseFiles(input.files);
+["dragenter","dragover"].forEach(name=>drop.addEventListener(name,e=>{e.preventDefault();drop.classList.add("drag")}));
+["dragleave","drop"].forEach(name=>drop.addEventListener(name,e=>{e.preventDefault();drop.classList.remove("drag")}));
+drop.addEventListener("drop",e=>chooseFiles(e.dataTransfer.files));
+$("clear-files").onclick=()=>{state.files=[];input.value="";$("file-summary").textContent="No files selected";renderControls()};
+$("upload").onclick=async e=>{try{await run(e.currentTarget,"Uploading",async()=>{const form=new FormData();state.files.forEach(f=>form.append("files",f));const data=await api(`/cases/${encodeURIComponent(state.caseId)}/upload`,{method:"POST",body:form});state.files=[];input.value="";$("file-summary").textContent=`Uploaded ${data.uploaded_count} file(s)`;await refreshCase({quiet:true});notice(`Validated and uploaded ${data.uploaded_count} DICOM slice(s). Case is ready for analysis.`,"success")})}catch{}};
+$("analyze").onclick=async e=>{try{await run(e.currentTarget,"Analysing",async()=>{const result=await api(`/cases/${encodeURIComponent(state.caseId)}/analyze`,{method:"POST",body:JSON.stringify({})});renderAnalysis(result);await refreshCase({quiet:true});renderAnalysis(result);notice("Analysis verified and draft report created. Human review is required.","success")})}catch{await refreshCase({quiet:true}).catch(()=>{})}};
+async function review(action,button){
+  const reviewer=$("reviewer").value.trim(),reason=$("reason").value.trim();
+  if(action!=="start"&&!reviewer)return notice("Reviewer ID is required to complete review.","info");
+  if(["modify","reject"].includes(action)&&!reason)return notice(`A reason is required to ${action} the draft.`,"info");
+  try{await run(button,"Saving",async()=>{
+    const payload={reviewer_id:reviewer||null,reason:reason||null,comments:$("comments").value.split("\n").map(x=>x.trim()).filter(Boolean),modified_observations:$("modified").value.split("\n").map(x=>x.trim()).filter(Boolean).map(observation=>({observation}))};
+    const result=await api(`/cases/${encodeURIComponent(state.caseId)}/review/${action}`,{method:"POST",body:JSON.stringify(payload)});
+    renderReview(result);await refreshCase({quiet:true});renderReview(result);
+    notice(action==="start"?"Human review started and recorded in the audit trail.":`Review completed: ${title(result.decision)}.`,"success");
+  })}catch{}
+}
+$("review-start").onclick=e=>review("start",e.currentTarget);
+$("review-accept").onclick=e=>review("accept",e.currentTarget);
+$("review-modify").onclick=e=>review("modify",e.currentTarget);
+$("review-reject").onclick=e=>review("reject",e.currentTarget);
+document.addEventListener("keydown",e=>{
+  if(e.target.matches("input,textarea")||e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.key.toLowerCase()==="n")$("create-case").click();
+  if(e.key.toLowerCase()==="a"&&!$("analyze").disabled)$("analyze").click();
+});
+(async()=>{await health();if(state.caseId){$("case-id").value=state.caseId;await refreshCase({quiet:true}).catch(()=>{state.caseId="";localStorage.removeItem("governed-imaging-case");renderControls()})}renderControls()})();

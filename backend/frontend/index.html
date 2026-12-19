@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Governed head CT research workstation with verification, human review and audit trail.">
+<title>Governed Imaging — CT Workstation</title>
+<link rel="stylesheet" href="/app/styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b1116'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%2338d6c4' stroke-width='2'/%3E%3Cpath d='M16 5v6M16 21v6M5 16h6M21 16h6' stroke='%2338d6c4' stroke-width='2'/%3E%3C/svg%3E">
+</head>
+<body>
+<a class="skip" href="#viewer-title">Skip to viewer</a>
+<header class="topbar">
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i></span><div><strong>GOVERNED IMAGING</strong><small>Head CT research workstation</small></div></div>
+  <div class="top-meta">
+    <span class="prototype">RESEARCH PROTOTYPE · NOT FOR DIAGNOSIS</span>
+    <span id="health" class="health checking" role="status"><i></i>Checking API</span>
+    <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
+  </div>
+</header>
+
+<div id="notice" class="notice" role="alert" hidden></div>
+
+<main class="shell">
+  <aside class="rail" aria-label="Case workflow">
+    <section class="panel intake">
+      <div class="panel-head"><span>01</span><h2>Case intake</h2></div>
+      <button id="create-case" class="primary wide">Create new case <kbd>N</kbd></button>
+      <label for="case-id">Open existing case</label>
+      <div class="inline"><input id="case-id" placeholder="CASE-0001" autocomplete="off" spellcheck="false"><button id="load-case">Load</button></div>
+      <div class="case-summary" aria-live="polite">
+        <div><small>ACTIVE CASE</small><strong id="active-case">None selected</strong></div>
+        <span id="case-status" class="status neutral">No case</span>
+      </div>
+      <dl class="facts">
+        <div><dt>Modality</dt><dd>CT · Head</dd></div>
+        <div><dt>Files in series</dt><dd id="fact-files">—</dd></div>
+        <div><dt>Selected series</dt><dd id="fact-series" class="mono truncate">—</dd></div>
+      </dl>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><span>02</span><h2>Governed workflow</h2></div>
+      <ol id="steps" class="steps">
+        <li data-step="created"><i></i><div><strong>Case created</strong><small>Persisted with audit event</small></div></li>
+        <li data-step="uploaded"><i></i><div><strong>DICOM uploaded</strong><small>CT series validated</small></div></li>
+        <li data-step="analyzed"><i></i><div><strong>Evidence verified</strong><small>Tool output checked</small></div></li>
+        <li data-step="review"><i></i><div><strong>Human decision</strong><small>Reviewer owns final call</small></div></li>
+      </ol>
+    </section>
+
+    <section class="panel safety">
+      <h2>Safety boundary</h2>
+      <p>Use synthetic or de-identified research data only. Do not upload real patient data to this prototype.</p>
+      <p id="stub-warning" class="stub" hidden>Demo stub may be active in Compose. Stub output is deterministic test data, not a model prediction.</p>
+    </section>
+  </aside>
+
+  <section class="viewer-column">
+    <section class="panel viewer-panel">
+      <div class="viewer-head">
+        <div><p class="eyebrow">DICOM VIEWER</p><h1 id="viewer-title" tabindex="-1">No series loaded</h1></div>
+        <div class="viewer-tools"><span id="slice-label">Middle slice</span><button id="refresh-case" disabled>Refresh</button></div>
+      </div>
+      <div id="viewer" class="viewer empty">
+        <img id="preview" alt="Middle axial slice preview of the uploaded CT series" hidden>
+        <div id="viewer-empty" class="viewer-empty">
+          <span class="crosshair" aria-hidden="true"></span>
+          <strong>Create a case, then upload one CT DICOM series</strong>
+          <p>The server validates modality, study and series before anything is analysed.</p>
+        </div>
+        <div class="viewer-corner tl" id="corner-case">—</div><div class="viewer-corner tr">CT · HEAD</div>
+        <div class="viewer-corner bl" id="corner-window">W 80 · L 40 HU</div><div class="viewer-corner br" id="corner-slice">—</div>
+      </div>
+      <div class="metadata" id="metadata">
+        <div><small>Volume</small><strong>—</strong></div><div><small>Spacing</small><strong>—</strong></div>
+        <div><small>HU range</small><strong>—</strong></div><div><small>HU mean</small><strong>—</strong></div>
+        <div><small>Series status</small><strong>—</strong></div>
+      </div>
+    </section>
+
+    <section class="panel upload-panel">
+      <div class="panel-head"><span>03</span><h2>Upload CT series</h2><small>One study · one series · .dcm only</small></div>
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose DICOM files or drop them here">
+        <input id="files" type="file" accept=".dcm,application/dicom" multiple hidden>
+        <strong>Drop DICOM slices here</strong><span>or click to browse</span><small id="file-summary">No files selected</small>
+      </div>
+      <div class="actions"><button id="clear-files" disabled>Clear selection</button><button id="upload" class="primary" disabled>Validate &amp; upload</button></div>
+      <div id="series-wrap" class="series-wrap" hidden>
+        <table><thead><tr><th>Series</th><th>Description</th><th>Slices</th><th>State</th></tr></thead><tbody id="series-body"></tbody></table>
+      </div>
+    </section>
+
+    <section class="panel audit-panel">
+      <div class="panel-head"><span>06</span><h2>Audit trail</h2><button id="refresh-audit" disabled>Refresh</button></div>
+      <div id="audit" class="audit"><p class="empty-copy">Audit events will appear after a case is created.</p></div>
+    </section>
+  </section>
+
+  <aside class="review-column" aria-label="Analysis and review">
+    <section class="panel analysis">
+      <div class="panel-head"><span>04</span><h2>Analysis &amp; verification</h2></div>
+      <p class="panel-copy">One synchronous analysis per case. Evidence, verification, draft report, pending review and audit records commit together—or not at all.</p>
+      <button id="analyze" class="primary wide" disabled>Run governed analysis <kbd>A</kbd></button>
+      <div id="analysis-empty" class="empty-state">Upload a valid CT series to enable analysis.</div>
+      <div id="analysis-result" hidden>
+        <div class="probability"><div><small>ANY-HAEMORRHAGE OUTPUT</small><strong id="any-probability">—</strong></div><span id="evidence-status" class="status">—</span></div>
+        <div id="subtypes" class="subtypes"></div>
+        <div class="verification"><div><small>VERIFICATION</small><strong id="verification-status">—</strong></div><span>Human review required</span></div>
+        <ul id="checks" class="checks"></ul>
+        <div id="warnings" class="warnings"></div>
+      </div>
+    </section>
+
+    <section class="panel report">
+      <div class="panel-head"><span>05</span><h2>Structured draft report</h2><button id="refresh-report" disabled>Reload</button></div>
+      <div id="report-empty" class="empty-state">No report yet. A draft is created only after verified analysis.</div>
+      <article id="report" hidden>
+        <div class="report-meta"><span id="report-id" class="mono"></span><span id="report-status" class="status"></span></div>
+        <h3>Clinical question</h3><p id="report-question"></p>
+        <h3>Observations</h3><div id="observations"></div>
+        <h3>Uncertainty &amp; limitations</h3><ul id="limitations" class="plain-list"></ul>
+      </article>
+    </section>
+
+    <section class="panel review">
+      <div class="panel-head"><span>05B</span><h2>Human review</h2><span id="review-state" class="status neutral">Not available</span></div>
+      <label for="reviewer">Reviewer ID</label><input id="reviewer" placeholder="reviewer-1" autocomplete="off">
+      <label for="reason">Reason <small>required for modify / reject</small></label><textarea id="reason" rows="2" placeholder="Why is the draft being changed or rejected?"></textarea>
+      <label for="comments">Reviewer comments</label><textarea id="comments" rows="2" placeholder="One comment per line"></textarea>
+      <label for="modified">Modified observations <small>modify only, one per line</small></label><textarea id="modified" rows="2"></textarea>
+      <div class="review-actions">
+        <button id="review-start" disabled>Start review</button>
+        <button id="review-accept" class="accept" disabled>Accept</button>
+        <button id="review-modify" disabled>Modify</button>
+        <button id="review-reject" class="danger" disabled>Reject</button>
+      </div>
+      <p id="review-result" class="review-result" aria-live="polite"></p>
+    </section>
+  </aside>
+</main>
+<footer><span>Lean v1 · FastAPI + PostgreSQL · CT scope only · MRI/X-ray are roadmap</span><span>Evidence → verification → human decision → audit</span></footer>
+<script src="/app/app.js" defer></script>
+</body>
+</html>

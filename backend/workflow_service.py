@@ -297,6 +297,52 @@ def analyze_case(
     }
 
 
+def analysis_summary(db: Session, case_id: str) -> dict[str, Any] | None:
+    """Reload persisted analysis for the workstation after a page refresh."""
+
+    repo = MedicalCaseRepository(db)
+    evidence_rows = repo.list_evidence(case_id)
+    if not evidence_rows:
+        return None
+    verifications = repo.list_verifications(case_id)
+    verification = verifications[-1] if verifications else None
+    findings = (verification.findings or {}) if verification else {}
+    review = repo.latest_human_review(case_id)
+    evidence = []
+    detection_result = {}
+    for row in evidence_rows:
+        metadata = row.metadata_json or {}
+        detection_result = metadata.get("output") or detection_result
+        evidence.append(
+            {
+                "evidence_id": row.evidence_id,
+                "evidence_type": row.source_type,
+                "status": row.status,
+                "confidence": metadata.get("confidence"),
+                "series_uid": metadata.get("series_uid"),
+                "supporting_slices": metadata.get("supporting_slices") or [],
+                "verification_ids": metadata.get("verification_ids") or [],
+            }
+        )
+    return {
+        "case_id": case_id,
+        "status": repo.get_case(case_id).status,
+        "evidence": evidence,
+        "verification": {
+            "verification_id": verification.verification_id if verification else None,
+            "status": verification.status if verification else "not_recorded",
+            "human_review_required": True,
+            "checks": findings.get("checks") or [],
+            "warnings": findings.get("warnings") or [],
+            "failed_checks": findings.get("failed_checks") or [],
+        },
+        "report": latest_report(db, case_id),
+        "review": _review_dict(review) if review else None,
+        "human_review_required": True,
+        "detection_result": detection_result,
+    }
+
+
 def latest_report(db: Session, case_id: str) -> dict[str, Any] | None:
     row = MedicalCaseRepository(db).latest_report(case_id)
     return row.report_json if row else None

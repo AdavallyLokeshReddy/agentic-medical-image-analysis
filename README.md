@@ -712,7 +712,8 @@ cd agentic-medical-image-analysis
 docker compose up --build
 ```
 
-Then open `http://localhost:8000/docs` or check:
+Then open the custom workstation at `http://localhost:8000/app/`
+(`/ui` redirects there), API docs at `http://localhost:8000/docs`, or check:
 
 ```bash
 curl http://localhost:8000/health
@@ -720,7 +721,14 @@ curl http://localhost:8000/health
 
 ### 3-minute demo
 
-Generate two synthetic CT slices (no patient data), then run the workflow:
+In the workstation, create a case, upload the synthetic slices, inspect the
+preview/metadata, run governed analysis, read the verification and draft
+report, complete human review, and inspect the audit trail. Every control is
+connected to the same FastAPI/PostgreSQL workflow; there is no separate
+frontend build or external CDN dependency.
+
+Generate two synthetic CT slices (no patient data), then either use the UI or
+run the equivalent API workflow:
 
 ```bash
 python scripts/make_synthetic_dicom.py
