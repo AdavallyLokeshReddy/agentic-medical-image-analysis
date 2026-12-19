@@ -42,7 +42,11 @@ def _first_env(*names: str) -> Optional[str]:
     for name in names:
         value = os.getenv(name)
         if value:
-            return value
+            # Dashboard-pasted secrets often carry a trailing newline/space;
+            # a newline in the access key breaks SigV4 header signing.
+            value = value.strip()
+            if value:
+                return value
     return None
 
 
@@ -86,8 +90,8 @@ class DicomStorage:
                 aws_access_key_id=self.access_key,
                 aws_secret_access_key=self.secret_key,
                 region_name=(
-                    os.getenv("AWS_REGION")
-                    if os.getenv("AWS_REGION") not in (None, "", "auto")
+                    _first_env("AWS_REGION")
+                    if _first_env("AWS_REGION") not in (None, "auto")
                     else _region_from_endpoint(self.endpoint_url) or "auto"
                 ),
                 config=Config(

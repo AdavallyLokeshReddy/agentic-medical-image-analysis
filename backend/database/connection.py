@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 # Keep the password outside the source code.
 def normalize_database_url(url: str) -> str:
     """Accept Neon/Render URLs and enforce TLS for hosted PostgreSQL."""
+    url = url.strip()
     if url.startswith("postgres://"):
         url = "postgresql+psycopg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://"):
