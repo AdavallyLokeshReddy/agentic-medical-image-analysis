@@ -26,6 +26,12 @@ def test_frontend_shell_and_assets_are_served():
     assert 'id="history-list"' in page.text
     assert "Case history" in page.text
     assert "not a patient name" in page.text
+    # Guided 5-step flow: one clear next action, report prominent, drawers secondary.
+    for fragment in ['id="next-step"', 'id="progress-bar"', 'data-stage="create"',
+                     'data-stage="upload"', 'data-stage="analyze"', 'data-stage="report"',
+                     'data-stage="review"', "NEXT STEP", "Human review"]:
+        assert fragment in page.text
+    assert "01B" not in page.text and "05B" not in page.text
 
     css = client.get("/app/styles.css")
     js = client.get("/app/app.js")
@@ -37,6 +43,8 @@ def test_frontend_shell_and_assets_are_served():
     assert "color-scheme:light" in css.text
     assert "--ivory" in css.text
     assert "--emerald" in css.text
+    assert "@keyframes" in css.text
+    assert "prefers-reduced-motion" in css.text
 
 
 def test_frontend_is_connected_to_real_workflow_endpoints():
@@ -67,6 +75,9 @@ def test_frontend_is_connected_to_real_workflow_endpoints():
         "/cases?",
         "history-item",
         "openCase",
+        "next-step",
+        "progress-bar",
+        "countUp",
     ]:
         assert fragment in js
 
