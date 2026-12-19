@@ -4,6 +4,7 @@ No patient data is used. Run from the repository root:
     python scripts/make_synthetic_dicom.py
 """
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -50,10 +51,11 @@ def write_slice(path: Path, instance: int, z: float, value: int) -> None:
 
 
 def main() -> None:
-    OUT.mkdir(exist_ok=True)
-    write_slice(OUT / "slice-1.dcm", 1, 0.0, 40)
-    write_slice(OUT / "slice-2.dcm", 2, 1.0, 50)
-    print(f"Wrote synthetic DICOM slices to {OUT}/")
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else OUT
+    out.mkdir(parents=True, exist_ok=True)
+    write_slice(out / "slice-1.dcm", 1, 0.0, 40)
+    write_slice(out / "slice-2.dcm", 2, 1.0, 50)
+    print(f"Wrote synthetic DICOM slices to {out}/")
 
 
 if __name__ == "__main__":

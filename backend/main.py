@@ -64,6 +64,26 @@ UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _positive_int_env(name: str, default: int) -> int:
+    """Read a positive integer limit, falling back safely on bad config."""
+
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def upload_limits() -> tuple[int, int, int]:
+    """Return (max files, max bytes/file, max total bytes) for one upload."""
+
+    return (
+        _positive_int_env("MAX_UPLOAD_FILES", 512),
+        _positive_int_env("MAX_UPLOAD_FILE_BYTES", 32 * 1024 * 1024),
+        _positive_int_env("MAX_UPLOAD_TOTAL_BYTES", 512 * 1024 * 1024),
+    )
+
+
 # ============================================================
 # CASE DEFAULTS
 # ============================================================
@@ -709,6 +729,13 @@ async def upload_dicom(
             detail="No files were provided."
         )
 
+    max_files, max_file_bytes, max_total_bytes = upload_limits()
+    if len(files) > max_files:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Upload at most {max_files} DICOM files at a time.",
+        )
+
     case_dir = get_case_dir(case_id)
     series_root = get_series_root(case_id)
 
@@ -724,6 +751,8 @@ async def upload_dicom(
         parents=True,
         exist_ok=True
     )
+
+    total_upload_bytes = 0
 
     try:
 
@@ -749,6 +778,7 @@ async def upload_dicom(
                 )
 
             temp_path = temp_dir / original_name
+            file_bytes = 0
 
             with temp_path.open("wb") as buffer:
 
@@ -760,6 +790,25 @@ async def upload_dicom(
 
                     if not chunk:
                         break
+
+                    file_bytes += len(chunk)
+                    total_upload_bytes += len(chunk)
+                    if file_bytes > max_file_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=(
+                                f"{original_name} exceeds the "
+                                f"{max_file_bytes}-byte per-file upload limit."
+                            ),
+                        )
+                    if total_upload_bytes > max_total_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=(
+                                "Upload exceeds the "
+                                f"{max_total_bytes}-byte total upload limit."
+                            ),
+                        )
 
                     buffer.write(chunk)
 

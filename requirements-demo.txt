@@ -1,0 +1,12 @@
+# Slim public-demo runtime: governed workflow + labelled stub only.
+# Deliberately excludes Torch, MONAI, OpenCV, nibabel, safetensors and
+# Hugging Face Hub. Full research/model dependencies remain in requirements.txt.
+numpy>=1.26,<2.4
+pydicom>=2.4
+pillow>=10.0
+fastapi>=0.110
+uvicorn>=0.27
+python-multipart>=0.0.9
+pydantic>=2.5
+SQLAlchemy>=2.0
+psycopg[binary]>=3.1
