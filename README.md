@@ -22,7 +22,7 @@
 
 > **Demo limits — read before uploading anything:**
 >
-> - **Synthetic data only.** Do not upload real patient DICOM, protected health information (PHI), or other identifiable data to the public demo.
+> - **Auto-de-identification on upload.** Real CT series are accepted; patient-identifying DICOM header fields (name, ID, birth date, accession, institution, physicians, etc.) are stripped/replaced before storage and original identifiers are never stored. Burned-in pixel text and private-tag content beyond removal are not guaranteed removed — do not upload scans with identifiers burned into the image.
 > - The public demo runs a clearly labelled **demo stub, not a real model prediction**. Real model weights (and some external model code) are kept outside this repository and are not part of the public deployment.
 > - This is a **research prototype, not a clinically validated or diagnostic system**. MRI and X-ray are future expansion, not completed pipelines.
 > - The free-tier demo may take **about a minute to cold-start** after inactivity.
@@ -807,8 +807,8 @@ required; verification and triage do not make the output a diagnosis.
   report availability — never DICOM data or report bodies.
 - There is no authentication or identity verification: `reviewer_id` is
   free text, so human review is enforced by the workflow state, not by a
-  verified reviewer identity. Do not upload real patient data or PHI to the
-  public demo — synthetic data only.
+  verified reviewer identity. Identifiers are stripped on upload; do not upload scans with
+  identifiers burned into the pixels.
 - Triage thresholds are transparent research-workflow rules, not clinically
   validated urgency criteria.
 - Authentication, authorization, queues, GPU serving, Kubernetes and hosted

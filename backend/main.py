@@ -274,49 +274,75 @@ def validate_dicom_file(file_path: Path):
             detail=f"{file_path.name} is missing SeriesInstanceUID."
         )
 
-    if demo_mode():
-        reject_patient_identifiers(ds, file_path.name)
-
     return ds
 
 
 # DICOM fields that can identify a patient or encounter. In public-demo
-# mode (DEMO_STUB_ICH=1) a file carrying any of these is rejected unless
-# every non-empty value is an explicit synthetic marker (SYNTHETIC...),
-# as written by scripts/make_synthetic_dicom.py. This is a guardrail
-# against accidental real-patient uploads, not a de-identification proof:
-# burned-in pixel text and private tags are not inspected.
-PATIENT_IDENTIFIER_FIELDS = (
-    "PatientName",
-    "PatientID",
-    "PatientBirthDate",
-    "OtherPatientIDs",
-    "PatientAddress",
-    "ReferringPhysicianName",
-    "AccessionNumber",
-)
+# mode (DEMO_STUB_ICH=1) these are stripped/replaced BEFORE storage, so
+# real CT series can be tried without the original identifiers ever
+# reaching object storage or the database. This is basic header
+# de-identification, not a compliance proof: burned-in pixel text is
+# not inspected/removed, and Study/Series UIDs are retained so slices
+# stay grouped as one series for the workflow.
+DEIDENTIFY_REPLACEMENTS = {
+    "PatientName": "ANONYMOUS^DEMO",
+    "PatientID": "ANONYMOUS-DEMO",
+    "PatientBirthDate": "",
+    "PatientSex": "",
+    "PatientAge": "",
+    "OtherPatientIDs": "",
+    "OtherPatientNames": "",
+    "PatientAddress": "",
+    "PatientTelephoneNumbers": "",
+    "ReferringPhysicianName": "",
+    "ReferringPhysicianAddress": "",
+    "ReferringPhysicianTelephoneNumbers": "",
+    "AccessionNumber": "",
+    "InstitutionName": "",
+    "InstitutionAddress": "",
+    "InstitutionalDepartmentName": "",
+    "PhysiciansOfRecord": "",
+    "PerformingPhysicianName": "",
+    "OperatorsName": "",
+    "StudyID": "",
+    "StudyDescription": "De-identified demo CT",
+    "SeriesDescription": "De-identified demo CT series",
+    "ProtocolName": "",
+    "StationName": "",
+    "DeviceSerialNumber": "",
+    "RequestingPhysician": "",
+    "NameOfPhysiciansReadingStudy": "",
+    "PatientComments": "",
+    "AdditionalPatientHistory": "",
+    "EthnicGroup": "",
+    "Occupation": "",
+    "CountryOfResidence": "",
+    "RegionOfResidence": "",
+    "CurrentPatientLocation": "",
+}
 
 
-def _is_synthetic_marker(value: str) -> bool:
-    return value.strip().upper().startswith("SYNTHETIC")
+def deidentify_dataset(ds) -> list[str]:
+    """Strip patient/encounter identifiers in-place; return changed fields.
 
-
-def reject_patient_identifiers(ds, filename: str) -> None:
-    offending = []
-    for field in PATIENT_IDENTIFIER_FIELDS:
+    Original values are never returned, logged, or stored.
+    """
+    changed = []
+    for field, replacement in DEIDENTIFY_REPLACEMENTS.items():
         value = str(getattr(ds, field, "") or "").strip()
-        if value and not _is_synthetic_marker(value):
-            offending.append(field)
-    if offending:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"{filename} contains patient-identifying DICOM fields "
-                f"({', '.join(offending)}). This public demo accepts "
-                "synthetic or fully de-identified data only; remove "
-                "patient identifiers before uploading."
-            ),
-        )
+        if value and value != replacement:
+            setattr(ds, field, replacement)
+            changed.append(field)
+        elif value == replacement:
+            pass
+    # Private tags can carry vendor identifiers; drop them in demo mode.
+    try:
+        ds.remove_private_tags()
+    except Exception:
+        pass
+    ds.PatientIdentityRemoved = "YES"
+    ds.DeidentificationMethod = "Header identifiers stripped on demo upload"
+    return changed
 
 
 from contextlib import contextmanager as _contextmanager
@@ -740,6 +766,7 @@ async def upload_dicom(
     # --------------------------------------------------------
 
     datasets = []
+    deidentified_fields: set[str] = set()
 
     try:
 
@@ -748,6 +775,12 @@ async def upload_dicom(
             ds = validate_dicom_file(
                 temp_path
             )
+
+            if demo_mode():
+                deidentified_fields.update(deidentify_dataset(ds))
+                # Rewrite the temp file so only the de-identified copy
+                # can reach storage; original identifiers never persist.
+                ds.save_as(str(temp_path), enforce_file_format=True)
 
             datasets.append(ds)
 
@@ -888,6 +921,8 @@ async def upload_dicom(
             "series_instance_uid": series_uid,
             "uploaded_count": len(saved_files),
             "files": saved_files,
+            "deidentified": bool(deidentified_fields),
+            "deidentified_fields": sorted(deidentified_fields),
         },
     )
 
@@ -903,7 +938,13 @@ async def upload_dicom(
         "study_instance_uid": study_uid,
         "series_instance_uid": series_uid,
         "modality": "CT",
-        "files": saved_files
+        "files": saved_files,
+        "deidentified": bool(deidentified_fields),
+        "deidentified_fields": sorted(deidentified_fields),
+        "deidentification_note": (
+            "Patient-identifying DICOM header fields were removed "
+            "before storage." if deidentified_fields else None
+        ),
     }
 
 
