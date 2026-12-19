@@ -159,7 +159,7 @@ def test_root_and_health(client):
 
     health = client.get("/health")
     assert health.status_code == 200
-    assert health.json() == {"status": "healthy", "version": "0.5.0"}
+    assert health.json() == {"status": "healthy", "version": "1.0.0"}
 
 
 def test_create_and_get_case(client):
