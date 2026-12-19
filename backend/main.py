@@ -18,7 +18,13 @@ from database.audit import AuditService
 from database.connection import get_db, init_db
 from database.repository import MedicalCaseRepository
 from preprocessing.ct_preprocessing import preprocess_ct_series
-from workflow_service import StubICHTool, analyze_case
+from workflow_service import (
+    StubICHTool,
+    analyze_case,
+    audit_trail,
+    latest_report,
+    review_action,
+)
 
 
 # ============================================================
@@ -79,6 +85,13 @@ class CaseCreateResponse(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     series_uid: Optional[str] = None
+
+
+class ReviewRequest(BaseModel):
+    reviewer_id: Optional[str] = None
+    reason: Optional[str] = None
+    comments: list[str] = []
+    modified_observations: list[dict] = []
 
 
 def get_ich_tool():
@@ -963,6 +976,58 @@ def analyze(
 
 
 # ============================================================
+# REPORT, HUMAN REVIEW AND AUDIT
+# ============================================================
+
+@app.get("/cases/{case_id}/report")
+def get_report(case_id: str, db: Session = Depends(get_db)):
+    require_case(case_id, MedicalCaseRepository(db))
+    report = latest_report(db, case_id)
+    if report is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No structured report exists for this case yet.",
+        )
+    return report
+
+
+@app.post("/cases/{case_id}/review/{action}")
+def review(
+    case_id: str,
+    action: str,
+    request: ReviewRequest | None = None,
+    db: Session = Depends(get_db),
+):
+    validate_case_id(case_id)
+    if action not in {"start", "accept", "modify", "reject"}:
+        raise HTTPException(status_code=404, detail="Unknown review action.")
+    request = request or ReviewRequest()
+    try:
+        return review_action(
+            db,
+            case_id=case_id,
+            action=action,
+            reviewer_id=request.reviewer_id,
+            reason=request.reason,
+            comments=request.comments,
+            modified_observations=request.modified_observations,
+        )
+    except LookupError as exc:
+        db.rollback()
+        status = 404 if "Case not found" in str(exc) else 409
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/cases/{case_id}/audit")
+def get_audit(case_id: str, db: Session = Depends(get_db)):
+    require_case(case_id, MedicalCaseRepository(db))
+    return {"case_id": case_id, "events": audit_trail(db, case_id)}
+
+
+# ============================================================
 # LIST SERIES
 # ============================================================
 
@@ -1549,5 +1614,5 @@ def health():
 
     return {
         "status": "healthy",
-        "version": "0.5.0"
+        "version": "1.0.0"
     }

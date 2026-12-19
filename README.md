@@ -678,6 +678,92 @@ The purpose is to make important workflow events and decisions **traceable and r
 
 # Current Implementation vs. Roadmap
 
+## Lean v1.0 — governed CT workflow
+
+Lean v1 is the complete deliverable for this project version. Everything
+beyond the CT workflow below is documented roadmap, not unfinished v1 work.
+
+Lean v1 is a research/demo prototype, not a clinically validated or
+autonomous diagnostic system. Current scope is one CT path:
+
+`create case -> upload DICOM -> inspect series -> analyze -> verification -> structured draft report -> human review -> audit trail`
+
+Cases, analysis evidence, verification, reports, pending/completed human
+reviews and audit events persist through SQLAlchemy in eight tables:
+`cases`, `evidence`, `human_reviews`, `reports`, `verifications`, `triage`,
+`communications`, and `audit_events`. PostgreSQL is used by Docker Compose
+and CI. The workflow tests use an isolated SQLite database through the same
+models, with synthetic DICOM and a stub ICH tool, so they need no patient
+data or model weights.
+
+Analysis is synchronous and one-per-case. Only an `uploaded` case can enter;
+success moves it to `requires_review`, and a repeat returns HTTP 409. The
+real ICH wrapper loads lazily. Its external `skp` code and weights are not
+in this repository, so a clean clone returns HTTP 503 for real analysis
+until those are installed. For a deterministic demo, Compose sets
+`DEMO_STUB_ICH=1`; the stub is explicitly labelled and is **not a model
+prediction**.
+
+### Clean-clone quickstart (Docker)
+
+```bash
+git clone https://github.com/AdavallyLokeshReddy/agentic-medical-image-analysis.git
+cd agentic-medical-image-analysis
+docker compose up --build
+```
+
+Then open `http://localhost:8000/docs` or check:
+
+```bash
+curl http://localhost:8000/health
+```
+
+### 3-minute demo
+
+Generate two synthetic CT slices (no patient data), then run the workflow:
+
+```bash
+python scripts/make_synthetic_dicom.py
+curl -X POST http://localhost:8000/cases
+# Use the returned case_id below; a fresh database returns CASE-0001.
+curl -X POST http://localhost:8000/cases/CASE-0001/upload \
+  -F files=@demo-data/slice-1.dcm \
+  -F files=@demo-data/slice-2.dcm
+curl http://localhost:8000/cases/CASE-0001/series
+curl -X POST http://localhost:8000/cases/CASE-0001/analyze \
+  -H 'Content-Type: application/json' -d '{}'
+curl http://localhost:8000/cases/CASE-0001/report
+curl -X POST http://localhost:8000/cases/CASE-0001/review/start \
+  -H 'Content-Type: application/json' -d '{}'
+curl -X POST http://localhost:8000/cases/CASE-0001/review/accept \
+  -H 'Content-Type: application/json' \
+  -d '{"reviewer_id":"reviewer-1","comments":["Reviewed demo output."]}'
+curl http://localhost:8000/cases/CASE-0001/audit
+```
+
+Review actions are `start`, `accept`, `modify`, and `reject`. Modify and
+reject require a reason. Human review is always required; verification does
+not make the output a diagnosis.
+
+### Lean v1 limitations and roadmap
+
+- CT is the current scope. MRI and X-ray are future expansion, not completed
+  or validated pipelines.
+- Real model weights, datasets, case files and some external model code are
+  outside the public repository.
+- Report, pending-review and audit records are database-backed, so review
+  can continue after an API restart. Rebuilding the full runtime
+  `CaseState` from PostgreSQL remains v1.1 work.
+- DICOM files remain on disk and are not part of the database transaction.
+- There is no migration framework yet; `INIT_DB=1` creates missing tables
+  but does not alter existing tables.
+- Authentication, authorization, queues, GPU serving, Kubernetes and hosted
+  real-patient-data deployment are out of scope for Lean v1.
+- Next steps: restart-state loader, migrations, real-weight deployment
+  packaging, auth, MRI/X-ray pathways, and broader clinical-safety
+  evaluation.
+
+
 
 
 ## Implemented / Under Active Testing

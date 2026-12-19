@@ -8,6 +8,7 @@ transaction by :func:`analyze_case`.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -294,6 +295,118 @@ def analyze_case(
         "detection_result": detection_result,
         "verification_result": verification["verification_result"],
     }
+
+
+def latest_report(db: Session, case_id: str) -> dict[str, Any] | None:
+    row = MedicalCaseRepository(db).latest_report(case_id)
+    return row.report_json if row else None
+
+
+def _review_dict(row) -> dict[str, Any]:
+    return {
+        "review_id": row.review_id,
+        "case_id": row.case_id,
+        "report_id": row.report_id,
+        "status": row.status,
+        "decision": row.decision,
+        "reviewer_id": row.reviewer_id,
+        "reviewer_comments": row.reviewer_comments or [],
+        "modified_observations": row.modified_observations or [],
+        "reviewed_evidence_ids": row.evidence_ids or [],
+        "reviewed_verification_ids": row.verification_ids or [],
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+        "intervention_reason": row.reason,
+    }
+
+
+def review_action(
+    db: Session,
+    *,
+    case_id: str,
+    action: str,
+    reviewer_id: str | None = None,
+    reason: str | None = None,
+    comments: list[str] | None = None,
+    modified_observations: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Apply a human-review action using only persisted DB records.
+
+    This deliberately does not need an in-process CaseState, so report
+    review can continue after an API restart.
+    """
+
+    repo = MedicalCaseRepository(db)
+    case = repo.get_case(case_id)
+    if case is None:
+        raise LookupError(f"Case not found: {case_id}")
+    review = repo.latest_human_review(case_id)
+    if review is None:
+        raise LookupError("No human review exists for this case yet.")
+    if review.status != "pending":
+        raise ValueError("Review has already been completed and cannot be changed.")
+
+    if action == "start":
+        if review.started_at is None:
+            review.started_at = datetime.now(UTC)
+        audit_action = "human_review_started"
+        actor_id = reviewer_id
+    elif action in {"accept", "modify", "reject"}:
+        if not reviewer_id or not reviewer_id.strip():
+            raise ValueError("Reviewer ID is required.")
+        if action in {"modify", "reject"} and (not reason or not reason.strip()):
+            raise ValueError(f"A reason is required when choosing '{action}'.")
+        review.reviewer_id = reviewer_id.strip()
+        review.decision = action
+        review.status = "completed"
+        review.reason = reason.strip() if reason else None
+        review.reviewer_comments = comments or []
+        review.modified_observations = modified_observations or []
+        review.completed_at = datetime.now(UTC)
+        if review.started_at is None:
+            review.started_at = review.completed_at
+        case.status = "completed"
+        audit_action = "human_review_completed"
+        actor_id = review.reviewer_id
+    else:  # pragma: no cover - route validates action
+        raise ValueError(f"Unknown review action: {action}")
+
+    _audit(
+        db,
+        case_id,
+        audit_action,
+        "human_review",
+        review.review_id,
+        {
+            "decision": review.decision,
+            "status": review.status,
+            "reason": review.reason,
+            "report_id": review.report_id,
+        },
+        actor_type="human",
+        actor_id=actor_id,
+    )
+    db.commit()
+    db.refresh(review)
+    return _review_dict(review)
+
+
+def audit_trail(db: Session, case_id: str) -> list[dict[str, Any]]:
+    events = MedicalCaseRepository(db).list_audit_events(case_id)
+    return [
+        {
+            "event_id": event.event_id,
+            "case_id": event.case_id,
+            "actor_type": event.actor_type,
+            "actor_id": event.actor_id,
+            "action": event.action,
+            "entity_type": event.entity_type,
+            "entity_id": event.entity_id,
+            "metadata": event.metadata_json or {},
+            "timestamp": event.timestamp.isoformat() if event.timestamp else None,
+        }
+        for event in events
+    ]
 
 
 class StubICHTool(MedicalAITool):
