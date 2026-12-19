@@ -42,11 +42,17 @@ function renderControls(){
   $("analyze").disabled=!uploaded||state.busy;
   $("refresh-case").disabled=!hasCase||state.busy;$("refresh-audit").disabled=!hasCase||state.busy;$("refresh-report").disabled=!hasCase||state.busy;
   ["review-start","review-accept","review-modify","review-reject"].forEach(id=>$(id).disabled=!reviewable||state.busy);
-  $("analysis-empty").textContent=!hasCase?"Create or load a case first.":state.status==="created"?"Upload a valid CT series to enable analysis.":uploaded?"Ready. Analysis will create evidence, verification, a governed triage proposal, a draft report and a pending human review.":state.status==="requires_review"?"Analysis complete. Human review is now required; repeat analysis is blocked.":"Workflow completed. Analysis and review are locked.";
+  $("analysis-empty").textContent=!hasCase?"Create a case first.":state.status==="created"?"Upload a CT series first — analysis unlocks automatically.":uploaded?"Ready when you are. One click creates evidence, triage, report and pending review.":state.status==="requires_review"?"Analysis complete. Read the report, then make the human decision.":"Workflow completed. Analysis and review are locked.";
+  renderSteps();
 }
 function renderSteps(){
-  const order={created:0,uploaded:1,requires_review:2,completed:3};const current=order[state.status]??-1;
-  document.querySelectorAll("#steps li").forEach((li,index)=>{li.className=index<current||state.status==="completed"&&index===3?"done":index===current?"current":""});
+  const stage=!state.caseId?0:state.status==="created"?1:state.status==="uploaded"?2:state.status==="requires_review"?4:state.status==="completed"?5:0;
+  document.querySelectorAll("#steps li").forEach((li,index)=>{li.className=index<stage?"done":index===stage?"current":"";li.setAttribute("aria-current",index===stage?"step":"false")});
+  $("progress-bar").style.width=`${stage/5*100}%`;
+  const guide=[["Create a case to begin","One clear action at a time. Everything is saved with an audit trail."],["Upload one CT DICOM series","Drop the .dcm slices on the left. We validate modality and series for you."],["Run governed analysis","Evidence, verification, triage and the draft report are created together."],["Read the draft report","Check observations and limitations on the right."],["Human review — your decision","Accept to approve triage, or modify/reject with a reason."],["Workflow complete ✓","Report, triage approval and audit trail are saved in case history."]][stage];
+  $("next-step").textContent=guide[0];$("next-step-sub").textContent=guide[1];
+  const active=["create","upload","analyze","report","review"][Math.min(stage,4)];
+  document.querySelectorAll(".panel.stage").forEach(el=>{el.classList.toggle("active",stage<5&&el.dataset.stage===active);el.classList.toggle("done",["create","upload","analyze","report","review"].indexOf(el.dataset.stage)<stage)});
 }
 function renderCase(data){
   state.caseId=data.case_id;state.status=data.status;localStorage.setItem("governed-imaging-case",state.caseId);
@@ -81,13 +87,20 @@ async function loadPreview(){
   state.previewUrl=URL.createObjectURL(blob);const img=$("preview");img.src=state.previewUrl;img.hidden=false;$("viewer-empty").hidden=true;$("viewer").classList.remove("empty");
   $("corner-slice").textContent=`Slice ${Number(response.headers.get("X-Slice-Index")||0)+1} / ${response.headers.get("X-Slice-Count")||"—"}`;
 }
+function countUp(el,value){
+  if(value==null||Number.isNaN(Number(value))){el.textContent="—";return}
+  if(matchMedia("(prefers-reduced-motion: reduce)").matches){el.textContent=pct(value);return}
+  const start=performance.now(),target=Number(value);
+  const tick=now=>{const t=Math.min(1,(now-start)/750);el.textContent=pct(target*(1-Math.pow(1-t,3)));if(t<1)requestAnimationFrame(tick)};
+  requestAnimationFrame(tick);
+}
 function renderAnalysis(result){
   state.analysis=result;$("analysis-empty").hidden=true;$("analysis-result").hidden=false;
   const prediction=result.detection_result?.prediction||{};const evidence=result.evidence?.[0]||{};
-  $("any-probability").textContent=pct(prediction.any_probability??evidence.confidence);
+  countUp($("any-probability"),prediction.any_probability??evidence.confidence);
   setStatus($("evidence-status"),evidence.status||"recorded");
   const subtypes=prediction.subtype_probabilities||prediction.subtypes||{};
-  $("subtypes").innerHTML=Object.entries(subtypes).sort((a,b)=>b[1]-a[1]).map(([name,value])=>`<div class="subtype"><span>${esc(name.replaceAll("_"," "))}</span><span class="bar"><i style="width:${Math.max(0,Math.min(100,Number(value)*100))}%"></i></span><b>${pct(value)}</b></div>`).join("")||'<p class="empty-copy">No subtype probabilities returned.</p>';
+  $("subtypes").innerHTML=Object.entries(subtypes).sort((a,b)=>b[1]-a[1]).map(([name,value])=>`<div class="subtype"><span>${esc(name.replaceAll("_"," "))}</span><span class="bar"><i style="--w:${Math.max(0,Math.min(100,Number(value)*100))}%"></i></span><b>${pct(value)}</b></div>`).join("")||'<p class="empty-copy">No subtype probabilities returned.</p>';
   const verification=result.verification||{};$("verification-status").textContent=title(verification.status||"recorded");
   const formatCheck=x=>typeof x==="string"?x:[x.name?title(x.name):"",x.status?`(${x.status})`:"",x.message||""].filter(Boolean).join(" ");
   const checks=[...(verification.checks||[]).map(formatCheck),...(verification.failed_checks||[]).map(x=>`Failed: ${formatCheck(x)}`)];
@@ -169,7 +182,7 @@ function renderHistory(cases,append){
 }
 async function loadHistory({append=false}={}){
   if(state.historyLoading)return;state.historyLoading=true;
-  const meta=$("history-meta");if(!append)meta.textContent="Loading history…";
+  const meta=$("history-meta");if(!append){meta.textContent="Loading history…";$("history-list").innerHTML='<div class="skeleton"></div><div class="skeleton"></div>'}
   try{
     const offset=append?state.historyOffset:0;
     const data=await api(historyQuery(offset));
@@ -221,7 +234,7 @@ input.onchange=()=>chooseFiles(input.files);
 drop.addEventListener("drop",e=>chooseFiles(e.dataTransfer.files));
 $("clear-files").onclick=()=>{state.files=[];input.value="";$("file-summary").textContent="No files selected";renderControls()};
 $("upload").onclick=async e=>{try{await run(e.currentTarget,"Uploading",async()=>{const form=new FormData();state.files.forEach(f=>form.append("files",f));const data=await api(`/cases/${encodeURIComponent(state.caseId)}/upload`,{method:"POST",body:form});state.files=[];input.value="";$("file-summary").textContent=`Uploaded ${data.uploaded_count} file(s)`;await refreshCase({quiet:true});notice(`Validated and uploaded ${data.uploaded_count} DICOM slice(s). Case is ready for analysis.`,"success");loadHistory()})}catch{}};
-$("analyze").onclick=async e=>{try{await run(e.currentTarget,"Analysing",async()=>{const result=await api(`/cases/${encodeURIComponent(state.caseId)}/analyze`,{method:"POST",body:JSON.stringify({})});renderAnalysis(result);await refreshCase({quiet:true});renderAnalysis(result);notice(`Analysis verified. ${title(result.triage?.level||"Triage")} triage proposal created; human approval is required.`,"success");loadHistory()})}catch{await refreshCase({quiet:true}).catch(()=>{})}};
+$("analyze").onclick=async e=>{try{await run(e.currentTarget,"Analysing",async()=>{const result=await api(`/cases/${encodeURIComponent(state.caseId)}/analyze`,{method:"POST",body:JSON.stringify({})});renderAnalysis(result);await refreshCase({quiet:true});renderAnalysis(result);notice(`Analysis verified. ${title(result.triage?.level||"Triage")} triage proposal created; human approval is required.`,"success");loadHistory();document.querySelector(".panel.report")?.scrollIntoView({behavior:"smooth",block:"nearest"})})}catch{await refreshCase({quiet:true}).catch(()=>{})}};
 async function review(action,button){
   const reviewer=$("reviewer").value.trim(),reason=$("reason").value.trim();
   if(action!=="start"&&!reviewer)return notice("Reviewer ID is required to complete review.","info");
