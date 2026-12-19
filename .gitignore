@@ -75,3 +75,7 @@ temp/
 
 # Uploaded medical images / case files
 uploads/
+# Oracle deployment local state/backups
+deploy/.env
+backups/
+.deploy-previous-revision

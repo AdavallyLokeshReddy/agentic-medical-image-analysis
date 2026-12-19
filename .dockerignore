@@ -9,3 +9,6 @@ backend/models
 *.pt
 *.pth
 *.dcm
+deploy/.env
+backups
+demo-data

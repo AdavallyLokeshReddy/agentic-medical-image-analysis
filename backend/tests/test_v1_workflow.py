@@ -343,3 +343,37 @@ def test_case_history_named_search_list_and_tomorrow_reload(workflow):
     assert client.post(
         "/cases", json={"name": "x" * 121}
     ).status_code == 422
+
+
+def test_upload_limits_reject_excess_files_and_bytes(workflow, monkeypatch):
+    client, session_factory = workflow
+    case_id = create_case(client)
+    files = [
+        ("files", ("slice-1.dcm", b"12345", "application/dicom")),
+        ("files", ("slice-2.dcm", b"12345", "application/dicom")),
+    ]
+
+    monkeypatch.setenv("MAX_UPLOAD_FILES", "1")
+    response = client.post(f"/cases/{case_id}/upload", files=files)
+    assert response.status_code == 413
+    assert "at most 1" in response.json()["detail"]
+
+    monkeypatch.setenv("MAX_UPLOAD_FILES", "512")
+    monkeypatch.setenv("MAX_UPLOAD_FILE_BYTES", "4")
+    response = client.post(f"/cases/{case_id}/upload", files=files[:1])
+    assert response.status_code == 413
+    assert "per-file upload limit" in response.json()["detail"]
+
+    monkeypatch.setenv("MAX_UPLOAD_FILE_BYTES", "100")
+    monkeypatch.setenv("MAX_UPLOAD_TOTAL_BYTES", "9")
+    response = client.post(f"/cases/{case_id}/upload", files=files)
+    assert response.status_code == 413
+    assert "total upload limit" in response.json()["detail"]
+    assert _repo(session_factory).get_case(case_id).status == "created"
+
+
+def test_upload_limits_ignore_invalid_configuration(monkeypatch):
+    monkeypatch.setenv("MAX_UPLOAD_FILES", "not-a-number")
+    monkeypatch.setenv("MAX_UPLOAD_FILE_BYTES", "0")
+    monkeypatch.setenv("MAX_UPLOAD_TOTAL_BYTES", "-1")
+    assert main.upload_limits() == (512, 32 * 1024 * 1024, 512 * 1024 * 1024)
