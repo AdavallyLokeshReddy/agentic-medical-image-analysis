@@ -280,11 +280,13 @@ class CaseStatePersistence:
 
         self.session.flush()
 
-    def save(self, case_state: CaseState):
+    def save(self, case_state: CaseState, commit: bool = True):
         """
         Persist the current CaseState snapshot.
 
-        The caller controls the transaction commit.
+        By default this commits, preserving the original behaviour for
+        existing callers. Pass commit=False when the caller will add more
+        rows to the same session and perform one final commit itself.
         """
 
         if not isinstance(case_state, CaseState):
@@ -299,4 +301,7 @@ class CaseStatePersistence:
         self.save_triage(case_state)
         self.save_communications(case_state)
 
-        self.session.flush()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()

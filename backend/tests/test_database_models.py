@@ -15,6 +15,7 @@ def test_all_database_models_are_registered():
         "cases",
         "evidence",
         "human_reviews",
+        "reports",
         "verifications",
         "triage",
         "communications",
