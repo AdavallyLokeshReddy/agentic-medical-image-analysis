@@ -14,7 +14,7 @@ import main
 from database.connection import get_db, normalize_database_url
 from database.models import Base
 from tests.test_api_endpoints import create_case, upload_series
-from storage import _region_from_endpoint
+from storage import DicomStorage, _region_from_endpoint
 from workflow_service import StubICHTool
 
 
@@ -127,6 +127,35 @@ def test_neon_database_url_normalization():
     assert "sslmode=require" in url
     local = normalize_database_url("postgresql://postgres:pass@localhost:5432/db")
     assert "sslmode" not in local
+
+
+def test_storage_env_whitespace_is_stripped(tmp_path, monkeypatch):
+    # Regression: a trailing newline pasted into Render's AWS_ACCESS_KEY_ID
+    # made botocore raise "Invalid header value ... Credential=005...\\n/..."
+    # and POST /cases returned 500.
+    monkeypatch.setenv("STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("S3_BUCKET", " governed-medical-imaging\n")
+    monkeypatch.setenv(
+        "S3_ENDPOINT_URL", "https://s3.us-east-005.backblazeb2.com\n"
+    )
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "005examplekeyid\n")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", " K005examplesecret\n")
+    monkeypatch.setenv("AWS_REGION", "us-east-005\n")
+
+    storage = DicomStorage(tmp_path, client=FakeS3())
+
+    assert storage.bucket == "governed-medical-imaging"
+    assert storage.endpoint_url == "https://s3.us-east-005.backblazeb2.com"
+    assert storage.access_key == "005examplekeyid"
+    assert storage.secret_key == "K005examplesecret"
+    assert storage.remote is True
+
+    url = normalize_database_url(
+        "  postgresql://user:pass@ep-example-pooler.ap-southeast-1.aws.neon.tech/db\n"
+    )
+    assert url.startswith("postgresql+psycopg://")
+    assert url == url.strip()
+    assert "sslmode=require" in url
 
 
 def test_b2_region_derived_from_endpoint():
