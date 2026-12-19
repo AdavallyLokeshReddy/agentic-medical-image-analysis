@@ -62,7 +62,7 @@
 
     <section class="panel stage" data-stage="upload">
       <div class="panel-head"><span>2</span><h2>Upload CT series</h2></div>
-      <p class="panel-copy">One study · one series · .dcm only. Synthetic or de-identified research data only — never real patient data.</p>
+      <p class="panel-copy">One study · one series · .dcm only. Real CT accepted: patient-identifying header fields are automatically removed before storage. Burned-in pixel text is not removed.</p>
       <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose DICOM files or drop them here">
         <input id="files" type="file" accept=".dcm,application/dicom" multiple hidden>
         <span class="drop-icon" aria-hidden="true"></span>
@@ -181,7 +181,7 @@
 
     <section class="panel safety">
       <h2>Safety boundary</h2>
-      <p>Research prototype. Synthetic or de-identified data only. Evidence never becomes a finding without human review.</p>
+      <p>Research prototype, labelled demo stub — not a diagnosis. Identifiers are stripped on upload; evidence never becomes a finding without human review.</p>
     </section>
   </aside>
 </main>

@@ -1,4 +1,4 @@
-"""Public-demo safety tests: PHI guard, case cap, payload bounds.
+"""Public-demo safety tests: auto-deidentify, case cap, payload bounds.
 
 Synthetic DICOM only. Demo mode is DEMO_STUB_ICH=1 (the Render demo);
 outside demo mode uploads are unchanged.
@@ -106,16 +106,41 @@ def upload(client, case_id, payload):
     )
 
 
-def test_demo_rejects_patient_identifiers(client):
+def test_demo_auto_deidentifies_real_like_upload(client):
+    import pydicom
     case_id = create_case(client)
     response = upload(
         client, case_id,
-        make_dicom_bytes(patient_name="DOE^JOHN", patient_id="MRN-123"),
+        make_dicom_bytes(
+            patient_name="DOE^JOHN", patient_id="MRN-123",
+            PatientBirthDate="19800101", AccessionNumber="ACC-9",
+            InstitutionName="Secret Hospital",
+            ReferringPhysicianName="SMITH^JANE",
+        ),
     )
-    assert response.status_code == 400
-    assert "patient-identifying" in response.json()["detail"]
-    assert "DOE" not in response.text  # identifier value never echoed
-    assert client.get(f"/cases/{case_id}").json()["status"] == "created"
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["deidentified"] is True
+    assert "PatientName" in body["deidentified_fields"]
+    assert "DOE" not in response.text and "MRN-123" not in response.text
+    stored = list(main.UPLOAD_DIR.rglob("*.dcm"))
+    assert stored, "de-identified file should be stored"
+    ds = pydicom.dcmread(str(stored[0]))
+    assert str(ds.PatientName) == "ANONYMOUS^DEMO"
+    assert str(ds.PatientID) == "ANONYMOUS-DEMO"
+    assert not str(getattr(ds, "AccessionNumber", "") or "")
+    assert not str(getattr(ds, "InstitutionName", "") or "")
+    assert ds.PatientIdentityRemoved == "YES"
+    raw = stored[0].read_bytes()
+    assert b"DOE" not in raw and b"MRN-123" not in raw
+    assert b"Secret Hospital" not in raw
+    # Analyze flow still works on the de-identified series.
+    analysis = client.post(f"/cases/{case_id}/analyze", json={})
+    assert analysis.status_code == 200, analysis.text
+    audit = client.get(f"/cases/{case_id}/audit").json()
+    events = audit["events"] if isinstance(audit, dict) else audit
+    upload_events = [e for e in events if e["action"] == "dicom_uploaded"]
+    assert upload_events and upload_events[0]["metadata"]["deidentified"] is True
 
 
 def test_demo_accepts_synthetic_marker_and_no_identifiers(client):
