@@ -4,7 +4,15 @@ One public link serves the white frontend and FastAPI workflow. Neon keeps
 case history/report/review/audit records; a **private** Backblaze B2 bucket
 keeps DICOM objects across Render restarts. The slim image excludes
 Torch/MONAI/model bundles and runs the clearly labelled demo stub.
-**Synthetic data only — never upload real patient DICOM to this public demo.**
+**Synthetic data only — never upload real patient DICOM or other protected
+health information (PHI) to this public demo.**
+
+Live demo: https://agentic-medical-ai-demo.onrender.com/app/ — a research
+prototype (CT-only) running a clearly labelled demo stub, **not a real model
+prediction**; real model weights are outside this repository and deployment.
+The free-tier service may take about a minute to cold-start after inactivity.
+There is no authentication: `reviewer_id` is free text, so review is
+workflow-enforced, not identity-verified.
 
 Cloudflare R2 is not used: activating R2 asks for payment details even
 inside its free limits. Backblaze B2's first 10 GB are free and no credit
