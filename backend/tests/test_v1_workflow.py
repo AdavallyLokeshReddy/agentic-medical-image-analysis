@@ -13,7 +13,8 @@ from database.models import Base
 from database.repository import MedicalCaseRepository
 from tests.test_api_endpoints import create_case, upload_series
 from tools.base import MedicalAITool
-from workflow_service import StubICHTool
+from agent.case_state import VerificationStatus
+from workflow_service import StubICHTool, propose_triage
 
 
 class FailingICHTool(MedicalAITool):
@@ -72,6 +73,14 @@ def test_analyze_persists_evidence_verification_report_review_and_audit(workflow
     assert body["status"] == "requires_review"
     assert body["human_review_required"] is True
     assert body["verification"]["status"] == "passed"
+    assert body["triage"]["level"] == "urgent"  # stub probability 0.91
+    assert body["triage"]["evidence_ids"] == [body["evidence_id"]]
+    assert body["triage"]["verification_status"] == "passed"
+    assert body["triage"]["requires_human_approval"] is True
+    assert body["triage"]["approval_state"] == "pending_human_approval"
+    assert body["triage"]["approved_by"] is None
+    assert "not a diagnosis" in body["triage"]["reason"]
+    assert body["report"]["triage"][0]["triage_id"] == body["triage"]["triage_id"]
     assert body["report"]["status"] == "draft"
     assert body["review"]["status"] == "pending"
     assert body["review"]["reviewer_id"] is None
@@ -81,6 +90,10 @@ def test_analyze_persists_evidence_verification_report_review_and_audit(workflow
     assert repo.get_case(case_id).status == "requires_review"
     assert [row.source_type for row in repo.list_evidence(case_id)] == ["ich_detection"]
     assert repo.latest_report(case_id).report_id == body["report"]["report_id"]
+    triage_rows = repo.list_triage(case_id)
+    assert len(triage_rows) == 1
+    assert triage_rows[0].level == "urgent"
+    assert triage_rows[0].approved_by is None
     review = repo.latest_human_review(case_id)
     assert review.report_id == body["report"]["report_id"]
     assert review.status == "pending"
@@ -90,6 +103,7 @@ def test_analyze_persists_evidence_verification_report_review_and_audit(workflow
         "dicom_uploaded",
         "analysis_completed",
         "verification_recorded",
+        "triage_proposed",
         "report_created",
     ]
 
@@ -121,6 +135,7 @@ def test_analyze_model_unavailable_503_leaves_uploaded(workflow):
     assert repo.get_case(case_id).status == "uploaded"
     assert repo.list_evidence(case_id) == []
     assert repo.latest_report(case_id) is None
+    assert repo.list_triage(case_id) == []
 
 
 def test_analyze_tool_failure_leaves_uploaded_without_partials(workflow):
@@ -138,6 +153,7 @@ def test_analyze_tool_failure_leaves_uploaded_without_partials(workflow):
     assert repo.list_verifications(case_id) == []
     assert repo.latest_report(case_id) is None
     assert repo.list_human_reviews(case_id) == []
+    assert repo.list_triage(case_id) == []
     assert [event.action for event in repo.list_audit_events(case_id)] == [
         "case_created",
         "dicom_uploaded",
@@ -156,6 +172,9 @@ def test_create_upload_analyze_report_review_and_audit_end_to_end(workflow):
     assert reloaded.status_code == 200, reloaded.text
     assert reloaded.json()["detection_result"]["prediction"]["any_probability"] == 0.91
     assert reloaded.json()["review"]["status"] == "pending"
+    assert reloaded.json()["triage"]["level"] == "urgent"
+    assert reloaded.json()["triage"]["approval_state"] == "pending_human_approval"
+    assert reloaded.json()["report"]["triage"][0]["level"] == "urgent"
 
     report = client.get(f"/cases/{case_id}/report")
     assert report.status_code == 200
@@ -182,6 +201,11 @@ def test_create_upload_analyze_report_review_and_audit_end_to_end(workflow):
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["status"] == "completed"
     assert accepted.json()["decision"] == "accept"
+    assert accepted.json()["triage"]["approval_state"] == "approved"
+    assert accepted.json()["triage"]["approved_by"] == "reviewer-1"
+    assert accepted.json()["triage"]["approved_at"] is not None
+    reloaded_after = client.get(f"/cases/{case_id}/analysis").json()
+    assert reloaded_after["triage"]["approval_state"] == "approved"
     assert client.get(f"/cases/{case_id}").json()["status"] == "completed"
 
     audit = client.get(f"/cases/{case_id}/audit")
@@ -191,7 +215,69 @@ def test_create_upload_analyze_report_review_and_audit_end_to_end(workflow):
         "dicom_uploaded",
         "analysis_completed",
         "verification_recorded",
+        "triage_proposed",
         "report_created",
         "human_review_started",
         "human_review_completed",
+        "triage_approved",
     ]
+
+
+@pytest.mark.parametrize(
+    ("probability", "status", "failed", "level"),
+    [
+        (0.20, VerificationStatus.PASSED, [], "routine"),
+        (0.50, VerificationStatus.PASSED, [], "priority"),
+        (0.79, VerificationStatus.PASSED, [], "priority"),
+        (0.80, VerificationStatus.PASSED, [], "urgent"),
+        (0.95, VerificationStatus.REQUIRES_REVIEW, [], "escalate"),
+        (0.95, VerificationStatus.FAILED, ["schema"], "escalate"),
+        (None, VerificationStatus.PASSED, [], "escalate"),
+    ],
+)
+def test_triage_rules_are_deterministic_and_governed(
+    probability, status, failed, level
+):
+    triage = propose_triage(
+        case_id="CASE-0001",
+        evidence_id="evidence-1",
+        any_probability=probability,
+        verification_status=status,
+        failed_checks=failed,
+        warnings=["human review required"],
+    )
+    assert triage.level.value == level
+    assert triage.evidence_ids == ["evidence-1"]
+    assert triage.requires_human_approval is True
+    assert triage.approved_by is None
+    assert "not a diagnosis" in triage.reason
+
+
+@pytest.mark.parametrize("action", ["modify", "reject"])
+def test_modify_or_reject_does_not_approve_triage(workflow, action):
+    client, session_factory = workflow
+    case_id = create_case(client)
+    upload_series(client, case_id)
+    assert client.post(f"/cases/{case_id}/analyze", json={}).status_code == 200
+
+    response = client.post(
+        f"/cases/{case_id}/review/{action}",
+        json={
+            "reviewer_id": "reviewer-2",
+            "reason": "Draft needs human correction.",
+            "modified_observations": (
+                [{"observation": "Corrected observation."}]
+                if action == "modify"
+                else []
+            ),
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["triage"]["approval_state"] == f"not_approved_{action}"
+    assert response.json()["triage"]["approved_by"] is None
+    repo = _repo(session_factory)
+    assert repo.list_triage(case_id)[0].approved_by is None
+    actions = [event.action for event in repo.list_audit_events(case_id)]
+    assert "triage_not_approved" in actions
+    assert "triage_approved" not in actions

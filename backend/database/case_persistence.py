@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy.orm import Session
 
 from agent.case_state import CaseState
@@ -230,7 +232,23 @@ class CaseStatePersistence:
                 triage.triage_id
             )
 
+            approved_at = triage.approved_at
+            if isinstance(approved_at, str):
+                approved_at = datetime.fromisoformat(approved_at)
             if existing is not None:
+                existing.level = triage.level.value
+                existing.reason = triage.reason
+                existing.verification_status = getattr(
+                    triage.verification_status,
+                    "value",
+                    triage.verification_status,
+                )
+                existing.evidence_ids = triage.evidence_ids
+                existing.requires_human_approval = (
+                    triage.requires_human_approval
+                )
+                existing.approved_by = triage.approved_by
+                existing.approved_at = approved_at
                 continue
 
             self.repository.add_triage(
@@ -238,15 +256,17 @@ class CaseStatePersistence:
                 case_id=case_state.case_id,
                 level=triage.level.value,
                 reason=triage.reason,
-                verification_status=(
-                    triage.verification_status.value
+                verification_status=getattr(
+                    triage.verification_status,
+                    "value",
+                    triage.verification_status,
                 ),
                 evidence_ids=triage.evidence_ids,
                 requires_human_approval=(
                     triage.requires_human_approval
                 ),
                 approved_by=triage.approved_by,
-                approved_at=triage.approved_at,
+                approved_at=approved_at,
             )
 
         self.session.flush()
