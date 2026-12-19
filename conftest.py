@@ -2,8 +2,9 @@
 Test configuration.
 
 A fresh clone has no model weights, no patient/test imaging data and may have no PostgreSQL server.
-Tests that need those are SKIPPED with a clear reason instead of crashing, so the result of
-`pytest` on a clean machine is honest: what can run, runs; the rest says what it is missing.
+Model-wrapper tests use synthetic fixtures in CI. Only explicitly labelled
+genuine real-weight/real-series tests and database tests without PostgreSQL
+are skipped with a clear reason.
 """
 
 import importlib.util
@@ -40,20 +41,6 @@ NEEDS_DB = {
     "test_case_persistence.py",
     "test_case_state_workflow_persistence.py",
     "test_repository.py",
-}
-
-WHOLE_BODY_WEIGHTS = (
-    BACKEND / "models/monai/wholeBody_ct_segmentation/models/model.pt"
-)
-LUNG_WEIGHTS = BACKEND / "models/monai/lung_nodule_ct_detection/models/model.pt"
-LUNG_CASE = BACKEND / "uploads/CASE-LUNG-0001/series"
-
-# module -> (path that must exist, reason shown when it does not)
-NEEDS_FILES = {
-    "test_ct5_model_loading.py": (WHOLE_BODY_WEIGHTS, "CT-5 model weights (model.pt) not in repository"),
-    "test_ct5_synthetic_inference.py": (WHOLE_BODY_WEIGHTS, "CT-5 model weights (model.pt) not in repository"),
-    "test_lung_nodule_detection.py": (LUNG_WEIGHTS, "lung nodule model weights (model.pt) not in repository"),
-    "test_ct2_governed_integration.py": (LUNG_CASE, "chest CT test series uploads/CASE-LUNG-0001 not in repository"),
 }
 
 
@@ -120,7 +107,3 @@ def pytest_collection_modifyitems(config, items):
                 db_ok = _db_available()
             if not db_ok:
                 item.add_marker(pytest.mark.skip(reason="PostgreSQL not reachable (set DATABASE_URL)"))
-        if name in NEEDS_FILES:
-            path, reason = NEEDS_FILES[name]
-            if not path.exists():
-                item.add_marker(pytest.mark.skip(reason=reason))
