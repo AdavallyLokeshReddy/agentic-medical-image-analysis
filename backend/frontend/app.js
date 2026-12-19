@@ -156,7 +156,7 @@ async function refreshCase({quiet=false}={}){
     renderMetadata(seriesInfo,ct,image);await loadPreview();
   }
   const analysis=await api(`/cases/${id}/analysis`).catch(error=>{if(String(error.message).startsWith("404:"))return null;throw error});
-  if(analysis)renderAnalysis(analysis);
+  if(analysis)renderAnalysis(analysis);else $("stub-warning").hidden=false;
   if(!quiet)notice(`Loaded ${state.caseId} · ${title(state.status)}.`,"success");
   renderControls();
 }
@@ -220,7 +220,7 @@ function chooseFiles(fileList){
   renderControls();
 }
 
-$("create-case").onclick=async e=>{try{await run(e.currentTarget,"Creating",async()=>{const data=await api("/cases",{method:"POST",body:JSON.stringify({name:$("case-name").value.trim()||null})});state.analysis=null;state.report=null;state.review=null;state.triage=null;$("triage").hidden=true;$("analysis-result").hidden=true;$("analysis-empty").hidden=false;$("report").hidden=true;$("report-empty").hidden=false;$("preview").hidden=true;$("viewer-empty").hidden=false;renderCase({...data,files_uploaded:0,selected_series_uid:null});await refreshCase({quiet:true});notice(`Created ${data.case_id}${data.name?` · ${data.name}`:""}. Upload one CT DICOM series next.`,"success");loadHistory()})}catch{}};
+$("create-case").onclick=async e=>{try{await run(e.currentTarget,"Creating",async()=>{const data=await api("/cases",{method:"POST",body:JSON.stringify({name:$("case-name").value.trim()||null})});state.analysis=null;state.report=null;state.review=null;state.triage=null;$("triage").hidden=true;$("stub-warning").hidden=false;$("analysis-result").hidden=true;$("analysis-empty").hidden=false;$("report").hidden=true;$("report-empty").hidden=false;$("preview").hidden=true;$("viewer-empty").hidden=false;renderCase({...data,files_uploaded:0,selected_series_uid:null});await refreshCase({quiet:true});notice(`Created ${data.case_id}${data.name?` · ${data.name}`:""}. Upload one CT DICOM series next.`,"success");loadHistory()})}catch{}};
 $("load-case").onclick=e=>{const id=$("case-id").value.trim();if(!id)return notice("Enter a case ID, for example CASE-0001.","info");openCase(id,e.currentTarget)};
 $("case-id").addEventListener("keydown",e=>{if(e.key==="Enter")$("load-case").click()});
 $("refresh-case").onclick=async e=>{try{await run(e.currentTarget,"Refreshing",()=>refreshCase())}catch{}};
