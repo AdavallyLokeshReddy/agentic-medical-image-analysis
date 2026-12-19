@@ -11,7 +11,6 @@ BUNDLE_DIR = (
     / "models"
     / "monai"
     / "wholeBody_ct_segmentation"
-    / "wholeBody_ct_segmentation"
 )
 
 MODEL_PATH = BUNDLE_DIR / "models" / "model.pt"

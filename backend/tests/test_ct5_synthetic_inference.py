@@ -12,7 +12,6 @@ MODEL_PATH = (
     / "models"
     / "monai"
     / "wholeBody_ct_segmentation"
-    / "wholeBody_ct_segmentation"
     / "models"
     / "model.pt"
 )

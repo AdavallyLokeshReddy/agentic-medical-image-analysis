@@ -1085,10 +1085,6 @@ agentic-medical-image-analysis/
 
 |
 
-+-- tests/
-
-|
-
 +-- .gitignore
 
 +-- README.md
@@ -1223,7 +1219,7 @@ Tests that need things this repository intentionally does not contain are **skip
 | Test CT series (`backend/uploads/CASE-LUNG-0001/series`) | local imaging data, kept outside the repo | the CT integration test is skipped |
 | `skp` package | external research code base for the head CT hemorrhage model | the tests that import it are not collected |
 
-`pytest` prints the reason for every skip. The `backend/tests/mri1_*_test.py` files are data-dependent scripts (they need BraTS MRI volumes), not pytest tests, so they are not collected.
+`pytest` prints the reason for every skip.
 
 ### Database tests
 

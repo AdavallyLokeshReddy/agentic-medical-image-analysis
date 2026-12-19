@@ -1,328 +1,135 @@
 from agent.case_state import (
     CaseState,
-    CaseStatus,
-    VerificationStatus,
-    CaseModality,
+    EvidenceItem,
+    EvidenceProvenance,
+    EvidenceStatus,
 )
-from agent.orchestrator import AgentOrchestrator
-from tools.register_tools import register_default_tools
-from tools.registry import tool_registry
 
 
-def main():
-    print("=" * 70)
-    print("VERIFICATION INTEGRATION TEST")
-    print("=" * 70)
+def test_create_evidence_with_provenance():
+    provenance = EvidenceProvenance(
+        tool_name="ich_detection",
+        tool_version="research-model",
+        model_name="ct-head-hemorrhage-detection",
+        model_version="914c57d",
+        runtime="pytorch_cpu",
+        input_references=["series-001"],
+    )
 
-    # --------------------------------------------------------------
-    # 1. Register tools
-    # --------------------------------------------------------------
+    evidence = EvidenceItem(
+        evidence_id="EVID-001",
+        case_id="CASE-0005",
+        evidence_type="model_output",
+        source="ich_detection",
+        claim="Possible intracranial hemorrhage detected",
+        output={"any": 0.82},
+        confidence=0.82,
+        image_ids=["IMG-001", "IMG-002"],
+        series_uid="SERIES-001",
+        supporting_slices=[12, 13],
+        provenance=provenance,
+        task_id="TASK-ICH",
+    )
 
-    register_default_tools()
+    assert evidence.evidence_id == "EVID-001"
+    assert evidence.case_id == "CASE-0005"
+    assert evidence.provenance.tool_name == "ich_detection"
+    assert evidence.provenance.model_name == "ct-head-hemorrhage-detection"
+    assert evidence.series_uid == "SERIES-001"
+    assert evidence.supporting_slices == [12, 13]
 
-    print("\n[1] Tool Registry")
-    print("Registered tools:", tool_registry.list_tools())
 
-    # --------------------------------------------------------------
-    # 2. Create CaseState
-    # --------------------------------------------------------------
+def test_evidence_status_transitions():
+    evidence = EvidenceItem(
+        evidence_id="EVID-002",
+        case_id="CASE-0005",
+        evidence_type="model_output",
+        source="ich_detection",
+        claim="Possible hemorrhage",
+        output={"any": 0.75},
+    )
 
+    assert evidence.status == EvidenceStatus.PROPOSED
+
+    evidence.mark_valid()
+    assert evidence.status == EvidenceStatus.VALID
+    assert evidence.applicable is True
+
+    evidence.mark_requires_review()
+    assert evidence.status == EvidenceStatus.REQUIRES_REVIEW
+
+    evidence.invalidate("Verification failed")
+    assert evidence.status == EvidenceStatus.INVALID
+    assert "Verification failed" in evidence.warnings
+
+
+def test_case_state_valid_and_review_evidence():
     case = CaseState(
-        case_id="CASE-0004",
-        modality=CaseModality.CT,
+        case_id="CASE-0005",
+        modality="CT",
         body_region="head",
-        clinical_question=(
-            "Evaluate the non-contrast head CT for "
-            "possible intracranial hemorrhage."
-        ),
+        clinical_question="Evaluate for intracranial hemorrhage",
     )
 
-    # --------------------------------------------------------------
-    # 3. Add the case information needed by the verifier
-    #
-    # These values correspond to the existing CASE-0004
-    # integration setup.
-    # --------------------------------------------------------------
-
-    case.metadata.update(
-        {
-            "modality": "CT",
-            "body_region": "head",
-            "slice_count": 40,
-            "voxel_spacing": [
-                5.0,
-                0.488281,
-                0.488281,
-            ],
-            "study_instance_uid": "TEST-STUDY-CASE-0004",
-            "series_instance_uid": "TEST-SERIES-CASE-0004",
-        }
+    valid_evidence = EvidenceItem(
+        evidence_id="EVID-VALID",
+        case_id="CASE-0005",
+        evidence_type="model_output",
+        source="ich_detection",
+        claim="No strong hemorrhage signal",
+        output={"any": 0.20},
     )
 
-    print("\n[2] CaseState")
-    print("Case ID:", case.case_id)
-    print("Modality:", case.modality.value)
-    print("Body region:", case.body_region)
-
-    # --------------------------------------------------------------
-    # 4. Create orchestrator
-    # --------------------------------------------------------------
-
-    orchestrator = AgentOrchestrator(
-        tool_registry
+    review_evidence = EvidenceItem(
+        evidence_id="EVID-REVIEW",
+        case_id="CASE-0005",
+        evidence_type="model_output",
+        source="ich_detection",
+        claim="Possible hemorrhage",
+        output={"any": 0.75},
     )
 
-    # --------------------------------------------------------------
-    # 5. Plan the case
-    # --------------------------------------------------------------
+    valid_evidence.mark_valid()
+    review_evidence.mark_requires_review()
 
-    print("\n[3] Planning case...")
+    case.add_evidence(valid_evidence)
+    case.add_evidence(review_evidence)
 
-    plan = orchestrator.plan(
-        case
+    valid = case.get_valid_evidence()
+    review = case.get_review_required_evidence()
+
+    assert len(valid) == 1
+    assert valid[0].evidence_id == "EVID-VALID"
+
+    assert len(review) == 1
+    assert review[0].evidence_id == "EVID-REVIEW"
+
+
+def test_case_state_invalidates_evidence():
+    case = CaseState(
+        case_id="CASE-0005",
+        modality="CT",
+        body_region="head",
+        clinical_question="Evaluate for intracranial hemorrhage",
     )
 
-    print(
-        "Safety Contract:",
-        plan["safety_contract"]["contract_id"]
+    evidence = EvidenceItem(
+        evidence_id="EVID-003",
+        case_id="CASE-0005",
+        evidence_type="model_output",
+        source="ich_detection",
+        claim="Possible hemorrhage",
+        output={"any": 0.80},
     )
 
-    print(
-        "Available tools:",
-        [
-            tool["name"]
-            for tool in plan["available_tools"]
-        ]
+    evidence.mark_valid()
+    case.add_evidence(evidence)
+
+    case.invalidate_evidence(
+        "EVID-003",
+        reason="Technical verification failed",
     )
 
-    print(
-        "Ready tasks:",
-        [
-            task["task_id"]
-            for task in plan["ready_tasks"]
-        ]
-    )
-
-    # --------------------------------------------------------------
-    # 6. Select ICH tool
-    # --------------------------------------------------------------
-
-    print("\n[4] Selecting ICH detection tool...")
-
-    selected_tool = orchestrator.select_tool(
-        case,
-        "ich_detection",
-    )
-
-    print(
-        "Selected tool:",
-        selected_tool["name"]
-    )
-
-    # --------------------------------------------------------------
-    # 7. Simulate the EXISTING ICH detection output
-    #
-    # IMPORTANT:
-    # This test does not modify or replace your real model.
-    # It only tests the orchestrator -> verifier integration.
-    # --------------------------------------------------------------
-
-    detection_result = {
-        "tool": "ich_detection",
-
-        "status": "completed",
-
-        "prediction": {
-            "any_probability": 0.9977140426635742,
-
-            "subtype_probabilities": {
-                "epidural": 0.001,
-                "intraparenchymal": 0.002,
-                "intraventricular": 0.001,
-                "subarachnoid": 0.003,
-                "subdural": 0.9967080354690552,
-            },
-        },
-
-        "evidence": {
-            "metadata": {
-                "modality": "CT",
-                "body_region": "head",
-            },
-
-            "series": {
-                "slice_count": 40,
-            },
-
-            "supporting_slices": [
-                {
-                    "slice_index": 10,
-                    "probability": 0.95,
-                },
-                {
-                    "slice_index": 11,
-                    "probability": 0.97,
-                },
-            ],
-        },
-    }
-
-    print("\n[5] Detection result prepared")
-    print(
-        "Any probability:",
-        detection_result["prediction"]["any_probability"]
-    )
-
-    # --------------------------------------------------------------
-    # 8. VERIFY ANALYSIS
-    # --------------------------------------------------------------
-
-    print("\n[6] Running verification...")
-
-    result = orchestrator.verify_analysis(
-        case,
-        detection_result,
-    )
-
-    # --------------------------------------------------------------
-    # 9. Display verification result
-    # --------------------------------------------------------------
-
-    print("\n" + "=" * 70)
-    print("VERIFICATION RESULT")
-    print("=" * 70)
-
-    print(
-        "Case ID:",
-        result["case_id"]
-    )
-
-    print(
-        "Case verification status:",
-        result["case_verification_status"]
-    )
-
-    print(
-        "Case lifecycle status:",
-        result["case_status"]
-    )
-
-    print(
-        "Human review required:",
-        result["human_review_required"]
-    )
-
-    # --------------------------------------------------------------
-    # 10. Display individual checks
-    # --------------------------------------------------------------
-
-    verification = result[
-        "verification_result"
-    ]["verification"]
-
-    print("\nVerification checks:")
-
-    for check_name, check in verification[
-        "checks"
-    ].items():
-
-        print(
-            f"  {check_name}: "
-            f"{check.get('status')}"
-        )
-
-    # --------------------------------------------------------------
-    # 11. Display decision
-    # --------------------------------------------------------------
-
-    decision = result[
-        "verification_result"
-    ]["decision"]
-
-    print("\nDecision:")
-    print(
-        "  Status:",
-        decision.get("status")
-    )
-
-    print(
-        "  Action:",
-        decision.get("action")
-    )
-
-    print(
-        "  Human review:",
-        decision.get("human_review_required")
-    )
-
-    # --------------------------------------------------------------
-    # 12. Verify CaseState was updated
-    # --------------------------------------------------------------
-
-    print("\nCaseState verification:")
-    print(
-        "  Status:",
-        case.verification.status.value
-    )
-
-    print(
-        "  Warnings:",
-        case.verification.warnings
-    )
-
-    print(
-        "  Failed checks:",
-        case.verification.failed_checks
-    )
-
-    print(
-        "  Human review:",
-        case.verification.human_review_required
-    )
-
-    # --------------------------------------------------------------
-    # 13. Verify TaskGraph was updated
-    # --------------------------------------------------------------
-
-    verification_task = case.task_graph.get_task(
-        f"{case.case_id}-VERIFICATION"
-    )
-
-    print("\nVerification task:")
-    print(
-        "  Status:",
-        verification_task.status.value
-    )
-
-    # --------------------------------------------------------------
-    # 14. Assertions
-    # --------------------------------------------------------------
-
-    assert case.verification.status in (
-        VerificationStatus.REQUIRES_REVIEW,
-        VerificationStatus.PASSED,
-    )
-
-    assert case.status == CaseStatus.REQUIRES_REVIEW
-
-    assert (
-        case.verification.human_review_required
-        is True
-    )
-
-    assert (
-        verification_task.status.value
-        == "completed"
-    )
-
-    print("\n" + "=" * 70)
-    print("ALL VERIFICATION INTEGRATION TESTS PASSED")
-    print("=" * 70)
-
-
-if __name__ == "__main__":
-    main()
-
-
-
-
+    assert evidence.status == EvidenceStatus.INVALID
+    assert evidence.applicable is False
+    assert "Technical verification failed" in evidence.warnings
