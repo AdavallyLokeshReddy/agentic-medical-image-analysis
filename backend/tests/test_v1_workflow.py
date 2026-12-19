@@ -142,3 +142,51 @@ def test_analyze_tool_failure_leaves_uploaded_without_partials(workflow):
         "case_created",
         "dicom_uploaded",
     ]
+
+
+def test_create_upload_analyze_report_review_and_audit_end_to_end(workflow):
+    client, _ = workflow
+    case_id = create_case(client)
+    upload_series(client, case_id)
+    analyzed = client.post(f"/cases/{case_id}/analyze", json={})
+    assert analyzed.status_code == 200, analyzed.text
+    body = analyzed.json()
+
+    report = client.get(f"/cases/{case_id}/report")
+    assert report.status_code == 200
+    assert report.json()["report_id"] == body["report"]["report_id"]
+
+    started = client.post(f"/cases/{case_id}/review/start", json={})
+    assert started.status_code == 200, started.text
+    assert started.json()["started_at"] is not None
+
+    # Modify/reject need a reason; a failed attempt leaves review pending.
+    rejected_without_reason = client.post(
+        f"/cases/{case_id}/review/reject",
+        json={"reviewer_id": "reviewer-1"},
+    )
+    assert rejected_without_reason.status_code == 400
+
+    accepted = client.post(
+        f"/cases/{case_id}/review/accept",
+        json={
+            "reviewer_id": "reviewer-1",
+            "comments": ["Reviewed synthetic demo output."],
+        },
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "completed"
+    assert accepted.json()["decision"] == "accept"
+    assert client.get(f"/cases/{case_id}").json()["status"] == "completed"
+
+    audit = client.get(f"/cases/{case_id}/audit")
+    assert audit.status_code == 200
+    assert [event["action"] for event in audit.json()["events"]] == [
+        "case_created",
+        "dicom_uploaded",
+        "analysis_completed",
+        "verification_recorded",
+        "report_created",
+        "human_review_started",
+        "human_review_completed",
+    ]

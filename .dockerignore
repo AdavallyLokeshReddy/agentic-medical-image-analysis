@@ -1,0 +1,11 @@
+.git
+.env
+.venv
+venv
+__pycache__
+.pytest_cache
+backend/uploads
+backend/models
+*.pt
+*.pth
+*.dcm
