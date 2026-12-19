@@ -1,7 +1,8 @@
-"""DICOM object storage: local disk by default, private S3/R2 when configured.
+"""DICOM object storage: local disk by default, private B2/S3 when configured.
 
 Render's filesystem is ephemeral, so the public demo stores DICOM objects in
-a private Cloudflare R2 bucket (S3-compatible). Files are downloaded only to
+a private Backblaze B2 bucket (S3-compatible, endpoint
+``https://s3.<region>.backblazeb2.com``). Files are downloaded only to
 a short-lived temporary directory for pydicom/preprocessing/preview work and
 are never exposed through a public bucket URL. Local development and Docker
 Compose keep the original on-disk layout.
@@ -26,6 +27,17 @@ class StoredFile:
     modified: float = 0.0
 
 
+def _region_from_endpoint(endpoint_url: Optional[str]) -> Optional[str]:
+    """B2 region from https://s3.<region>.backblazeb2.com, else None."""
+    if not endpoint_url:
+        return None
+    host = endpoint_url.split("://", 1)[-1].split("/", 1)[0]
+    parts = host.split(".")
+    if len(parts) == 4 and parts[0] == "s3" and parts[2:] == ["backblazeb2", "com"]:
+        return parts[1]
+    return None
+
+
 def _first_env(*names: str) -> Optional[str]:
     for name in names:
         value = os.getenv(name)
@@ -41,16 +53,14 @@ class DicomStorage:
         self.local_root = Path(local_root)
         self._client = client
         backend = os.getenv("STORAGE_BACKEND", "auto").strip().lower()
-        self.bucket = _first_env("S3_BUCKET", "R2_BUCKET")
-        self.endpoint_url = _first_env("S3_ENDPOINT_URL", "R2_ENDPOINT_URL")
-        self.access_key = _first_env("AWS_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID")
-        self.secret_key = _first_env(
-            "AWS_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY"
-        )
+        self.bucket = _first_env("S3_BUCKET")
+        self.endpoint_url = _first_env("S3_ENDPOINT_URL")
+        self.access_key = _first_env("AWS_ACCESS_KEY_ID")  # B2 keyID
+        self.secret_key = _first_env("AWS_SECRET_ACCESS_KEY")  # B2 applicationKey
         configured = bool(
             self.bucket and self.endpoint_url and self.access_key and self.secret_key
         )
-        if backend in {"s3", "r2"}:
+        if backend == "s3":
             if not configured and client is None:
                 raise RuntimeError(
                     "STORAGE_BACKEND=s3 requires S3_BUCKET, S3_ENDPOINT_URL, "
@@ -62,7 +72,7 @@ class DicomStorage:
         elif backend == "auto":
             self.remote = configured or client is not None
         else:
-            raise RuntimeError("STORAGE_BACKEND must be auto, local, s3 or r2.")
+            raise RuntimeError("STORAGE_BACKEND must be auto, local or s3.")
 
     @property
     def client(self):
@@ -75,7 +85,11 @@ class DicomStorage:
                 endpoint_url=self.endpoint_url,
                 aws_access_key_id=self.access_key,
                 aws_secret_access_key=self.secret_key,
-                region_name=os.getenv("AWS_REGION", "auto"),
+                region_name=(
+                    os.getenv("AWS_REGION")
+                    if os.getenv("AWS_REGION") not in (None, "", "auto")
+                    else _region_from_endpoint(self.endpoint_url) or "auto"
+                ),
                 config=Config(
                     signature_version="s3v4",
                     retries={"max_attempts": 3, "mode": "standard"},

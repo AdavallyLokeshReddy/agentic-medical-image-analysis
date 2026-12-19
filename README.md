@@ -730,8 +730,8 @@ curl http://localhost:8000/health
 ```
 
 For a no-card one-link public demo (Render slim stub service + Neon
-PostgreSQL history + private Cloudflare R2 DICOM storage), see
-[`deploy/RENDER_NEON_R2.md`](deploy/RENDER_NEON_R2.md). Synthetic data only;
+PostgreSQL history + private Backblaze B2 DICOM storage), see
+[`deploy/RENDER_NEON_B2.md`](deploy/RENDER_NEON_B2.md). Synthetic data only;
 the public demo stub is not a model prediction.
 
 ### 3-minute demo

@@ -68,7 +68,7 @@ _storage_client_override = None
 
 
 def get_storage() -> DicomStorage:
-    """Storage boundary: private R2/S3 when configured, local disk otherwise."""
+    """Storage boundary: private Backblaze B2/S3 when configured, local disk otherwise."""
     return DicomStorage(UPLOAD_DIR, client=_storage_client_override)
 
 
@@ -97,7 +97,7 @@ def upload_limits() -> tuple[int, int, int]:
 # ============================================================
 #
 # Cases are stored in PostgreSQL (see database/). DICOM files stay
-# in private R2/S3 object storage when configured, else under UPLOAD_DIR. The API currently supports one workflow:
+# in private Backblaze B2/S3 object storage when configured, else under UPLOAD_DIR. The API currently supports one workflow:
 # non-contrast head CT, so new cases start with these defaults.
 
 DEFAULT_MODALITY = "CT"
@@ -257,7 +257,7 @@ from contextlib import contextmanager as _contextmanager
 
 @_contextmanager
 def selected_series(case_id: str, series_uid: Optional[str] = None):
-    """Yield (series_uid, local DICOM paths), downloading from R2 if needed.
+    """Yield (series_uid, local DICOM paths), downloading from B2 if needed.
 
     Remote files live only in a temporary directory for the duration of
     the request and are removed when the context exits.

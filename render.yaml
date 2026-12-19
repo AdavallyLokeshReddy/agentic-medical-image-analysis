@@ -1,4 +1,5 @@
-# No-card public demo: Render (app) + Neon (PostgreSQL) + R2 (DICOM objects).
+# No-card public demo: Render (app) + Neon (PostgreSQL) + Backblaze B2 (DICOM objects).
+# See deploy/RENDER_NEON_B2.md. B2 first 10 GB free, no card to start; private bucket only.
 # Secrets are entered in Render's dashboard (sync: false), never committed.
 services:
   - type: web
@@ -18,8 +19,6 @@ services:
         value: "1"
       - key: STORAGE_BACKEND
         value: s3
-      - key: AWS_REGION
-        value: auto
       - key: MAX_UPLOAD_FILES
         value: "512"
       - key: MAX_UPLOAD_FILE_BYTES
@@ -29,12 +28,18 @@ services:
       # Neon pooled connection string (contains password).
       - key: DATABASE_URL
         sync: false
-      # Private Cloudflare R2 bucket + S3 API credentials.
+      # Private Backblaze B2 bucket (S3-compatible API), bucket-scoped key.
       - key: S3_BUCKET
         sync: false
+      # https://s3.<region>.backblazeb2.com  (copy exact endpoint from B2 console)
       - key: S3_ENDPOINT_URL
         sync: false
+      # B2 region from the endpoint, e.g. us-west-004 -- never 'auto'.
+      - key: AWS_REGION
+        sync: false
+      # B2 keyID
       - key: AWS_ACCESS_KEY_ID
         sync: false
+      # B2 applicationKey (shown once when the key is created)
       - key: AWS_SECRET_ACCESS_KEY
         sync: false

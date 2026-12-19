@@ -1,4 +1,4 @@
-"""Private R2/S3 DICOM storage tests with a fake client (no network)."""
+"""Private Backblaze B2/S3 DICOM storage tests with a fake client (no network)."""
 
 import shutil
 from datetime import datetime, timezone
@@ -14,6 +14,7 @@ import main
 from database.connection import get_db, normalize_database_url
 from database.models import Base
 from tests.test_api_endpoints import create_case, upload_series
+from storage import _region_from_endpoint
 from workflow_service import StubICHTool
 
 
@@ -52,7 +53,7 @@ def remote_client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "UPLOAD_DIR", upload_dir)
     monkeypatch.setenv("STORAGE_BACKEND", "s3")
     monkeypatch.setenv("S3_BUCKET", "private-demo")
-    monkeypatch.setenv("S3_ENDPOINT_URL", "https://example.r2.cloudflarestorage.com")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "https://s3.us-west-004.backblazeb2.com")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
     fake = FakeS3()
@@ -81,14 +82,14 @@ def remote_client(tmp_path, monkeypatch):
         main.app.dependency_overrides.pop(main.get_ich_tool, None)
 
 
-def test_r2_storage_survives_local_filesystem_loss(remote_client):
+def test_b2_storage_survives_local_filesystem_loss(remote_client):
     client, fake, upload_dir = remote_client
     case_id = create_case(client)
     upload_series(client, case_id)
     assert len(fake.objects) == 2
     assert all(key.startswith(f"cases/{case_id}/series/") for _, key in fake.objects)
 
-    # Simulate Render restart: local disk is wiped, DB + R2 remain.
+    # Simulate Render restart: local disk is wiped, DB + B2 remain.
     shutil.rmtree(upload_dir)
     upload_dir.mkdir()
 
@@ -126,3 +127,10 @@ def test_neon_database_url_normalization():
     assert "sslmode=require" in url
     local = normalize_database_url("postgresql://postgres:pass@localhost:5432/db")
     assert "sslmode" not in local
+
+
+def test_b2_region_derived_from_endpoint():
+    assert _region_from_endpoint("https://s3.us-west-004.backblazeb2.com") == "us-west-004"
+    assert _region_from_endpoint("https://s3.eu-central-003.backblazeb2.com") == "eu-central-003"
+    assert _region_from_endpoint("https://example.com") is None
+    assert _region_from_endpoint(None) is None

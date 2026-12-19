@@ -10,4 +10,4 @@ python-multipart>=0.0.9
 pydantic>=2.5
 SQLAlchemy>=2.0
 psycopg[binary]>=3.1
-boto3>=1.34  # private S3/R2 DICOM object storage
+boto3>=1.34  # private Backblaze B2/S3 DICOM object storage
