@@ -1,6 +1,8 @@
 # Research basis
 
-This project is the working prototype behind the paper **"Agentic AI for Autonomous Medical Image Analysis and Clinical Workflow Management"** (G. Hariharan, B. Sai Jitesh, A. Anirudh, A. Lokesh Reddy), accepted for presentation at the *2026 IEEE 4th International Conference on Communication, Security, and Artificial Intelligence* (ICCSAI 2026, Galgotias University, 28-30 November 2026). The camera-ready version is still being prepared, so the paper is not yet published.
+This project is the working prototype behind the manuscript **"Governed Autonomy in Medical Imaging: A Safety-Contract Framework for Tool-Using Clinical AI"** by Dr. G. Hariharan, Bachu Sai Jitesh, Ailneni Anirudh, and Adavally Lokesh Reddy. Lokesh is the sole presenter.
+
+The manuscript / camera-ready version has been submitted for **IEEE ICCSAI 2026**. The conference was originally scheduled for late November 2026 at Galgotias University, Noida, but has been **postponed** for logistical reasons and a revised date is awaited. The manuscript is therefore **not yet published**, and nothing here should be cited as a published paper.
 
 The paper is a **design proposal**. It states that it has not been implemented in a live hospital and is not a report of a clinical trial. This repository implements parts of that design as a research prototype. It is not a clinically validated medical device.
 

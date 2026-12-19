@@ -1,9 +1,9 @@
-# Agentic AI for Autonomous Medical Image Analysis & Clinical Workflow Automation
+# Governed Agentic Medical Image Analysis & Clinical Workflow
 
 [![Tests](https://github.com/AdavallyLokeshReddy/agentic-medical-image-analysis/actions/workflows/tests.yml/badge.svg)](https://github.com/AdavallyLokeshReddy/agentic-medical-image-analysis/actions/workflows/tests.yml)
 
 
-**Research basis:** this prototype implements parts of the design in an accepted conference paper (ICCSAI 2026). See [docs/RESEARCH_BASIS.md](docs/RESEARCH_BASIS.md) for what is implemented, partial and not implemented.
+**Research basis:** this prototype implements parts of the design described in the manuscript “Governed Autonomy in Medical Imaging: A Safety-Contract Framework for Tool-Using Clinical AI”, submitted for IEEE ICCSAI 2026. The conference has been postponed and a revised date is awaited; the manuscript is not yet published. See [docs/RESEARCH_BASIS.md](docs/RESEARCH_BASIS.md) for what is implemented, partial and not implemented.
 
 
 
@@ -12,11 +12,21 @@
 
 
 
-**Status:** Active Development
+**Status:** Lean v1 complete — research prototype, CT-only
 
-**Primary Focus:** Non-contrast Head CT Analysis
+**Live demo:** https://agentic-medical-ai-demo.onrender.com/app/
 
-**Domain:** Medical Imaging, Agentic AI, Computer Vision, Clinical Workflow Automation
+**Primary focus:** Non-contrast head CT analysis workflow
+
+**Domain:** Medical imaging, governed agentic AI, clinical workflow research
+
+> **Demo limits — read before uploading anything:**
+>
+> - **Synthetic data only.** Do not upload real patient DICOM, protected health information (PHI), or other identifiable data to the public demo.
+> - The public demo runs a clearly labelled **demo stub, not a real model prediction**. Real model weights (and some external model code) are kept outside this repository and are not part of the public deployment.
+> - This is a **research prototype, not a clinically validated or diagnostic system**. MRI and X-ray are future expansion, not completed pipelines.
+> - The free-tier demo may take **about a minute to cold-start** after inactivity.
+> - There is **no authentication** in Lean v1. `reviewer_id` is free text entered in the workflow; review is workflow-enforced, not identity-verified. Anyone who can reach the demo can create and review synthetic cases.
 
 
 
@@ -32,7 +42,7 @@ This project explores how agentic AI architectures can coordinate medical image 
 
 
 
-The current development focus is **non-contrast head CT analysis**, while the architecture is designed to support additional medical imaging workflows.
+Lean v1 covers **non-contrast head CT analysis** only; additional modalities are future expansion, not completed pipelines.
 
 
 
@@ -795,6 +805,10 @@ required; verification and triage do not make the output a diagnosis.
   anyone who can reach the API can list/search cases. Summaries expose
   only ID, label, status, timestamps, file count, triage/review state and
   report availability — never DICOM data or report bodies.
+- There is no authentication or identity verification: `reviewer_id` is
+  free text, so human review is enforced by the workflow state, not by a
+  verified reviewer identity. Do not upload real patient data or PHI to the
+  public demo — synthetic data only.
 - Triage thresholds are transparent research-workflow rules, not clinically
   validated urgency criteria.
 - Authentication, authorization, queues, GPU serving, Kubernetes and hosted
@@ -844,17 +858,17 @@ The repository currently contains engineering components for:
 
 
 
-## In Progress
+## Post-v1 Roadmap
 
 
 
-Current development is focused on:
+Lean v1 is complete. Possible future work (not part of Lean v1) includes:
 
 
 
 * Strengthening the non-contrast head CT workflow
 
-* Expanding autonomous tool execution under safety constraints
+* Expanding governed tool execution under safety constraints
 
 * Improving model-runtime integration
 
@@ -1404,15 +1418,15 @@ The broader goal is to investigate how agentic systems can move beyond isolated 
 
 
 
-# Current Development Status
+# Current Status
 
 
 
-**Active Development**
+**Lean v1 complete** (research prototype, CT-only; see the demo limits above).
 
 
 
-Current priorities include:
+Possible post-v1 priorities include:
 
 
 
@@ -1450,7 +1464,7 @@ Planned areas of development include:
 
 
 
-* More autonomous tool execution under safety constraints
+* More governed tool execution under safety constraints
 
 * Improved model selection and routing
 
@@ -1515,6 +1529,10 @@ AI & ML Undergraduate | Medical AI | Agentic AI | Computer Vision
 
 
 ## License & Third-Party Components
+
+
+
+No root `LICENSE` file is included in this repository at present, so no open-source license is granted for this project's own code yet; that decision is still pending.
 
 
 
