@@ -2,15 +2,21 @@ import io
 import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 import pydicom
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
+from database.audit import AuditService
+from database.connection import get_db
+from database.repository import MedicalCaseRepository
 from preprocessing.ct_preprocessing import preprocess_ct_series
 
 
@@ -36,10 +42,18 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # ============================================================
-# IN-MEMORY CASE REGISTRY
+# CASE DEFAULTS
 # ============================================================
+#
+# Cases are stored in PostgreSQL (see database/). DICOM files stay
+# on disk under UPLOAD_DIR. The API currently supports one workflow:
+# non-contrast head CT, so new cases start with these defaults.
 
-cases = {}
+DEFAULT_MODALITY = "CT"
+DEFAULT_BODY_REGION = "head"
+DEFAULT_CLINICAL_QUESTION = (
+    "Non-contrast head CT review (research prototype)"
+)
 
 
 # ============================================================
@@ -233,6 +247,32 @@ def validate_dicom_file(file_path: Path):
     return ds
 
 
+def find_latest_series_dir(series_root: Path) -> Optional[Path]:
+    """
+    Return the most recently modified series directory that holds
+    DICOM files, or None when the case has no uploaded series.
+
+    The most recently uploaded series is the case's selected series.
+    """
+
+    if not series_root.exists():
+        return None
+
+    series_dirs = [
+        path
+        for path in series_root.iterdir()
+        if path.is_dir() and get_dicom_files(path)
+    ]
+
+    if not series_dirs:
+        return None
+
+    return max(
+        series_dirs,
+        key=lambda path: path.stat().st_mtime
+    )
+
+
 def select_series(
     case_id: str,
     series_uid: Optional[str] = None
@@ -269,39 +309,18 @@ def select_series(
 
         return series_uid, series_dir
 
-    case_info = cases.get(case_id, {})
+    latest_series = find_latest_series_dir(series_root)
 
-    selected_series_uid = case_info.get(
-        "selected_series_uid"
-    )
-
-    if selected_series_uid:
-        selected_dir = series_root / selected_series_uid
-
-        if selected_dir.exists() and get_dicom_files(selected_dir):
-            return selected_series_uid, selected_dir
-
-    series_dirs = [
-        path
-        for path in series_root.iterdir()
-        if path.is_dir() and get_dicom_files(path)
-    ]
-
-    if not series_dirs:
+    if latest_series is None:
         raise HTTPException(
             status_code=404,
             detail="No DICOM series found for this case."
         )
 
-    latest_series = max(
-        series_dirs,
-        key=lambda path: path.stat().st_mtime
-    )
-
     return latest_series.name, latest_series
 
 
-def get_next_case_id():
+def get_next_case_id(repository: MedicalCaseRepository) -> str:
     """
     Generate the next case ID.
 
@@ -309,9 +328,25 @@ def get_next_case_id():
         CASE-0001
         CASE-0002
         CASE-0003
+
+    The number continues after the highest ID found in PostgreSQL
+    or among the case folders on disk, so a stale folder is never
+    reused for a new case.
     """
 
     existing_numbers = []
+
+    for case_id in repository.list_case_ids():
+
+        match = re.fullmatch(
+            r"CASE-(\d+)",
+            case_id
+        )
+
+        if match:
+            existing_numbers.append(
+                int(match.group(1))
+            )
 
     for case_dir in UPLOAD_DIR.iterdir():
 
@@ -336,26 +371,49 @@ def get_next_case_id():
     return f"CASE-{next_number:04d}"
 
 
-def get_case_metadata(case_id: str):
+def require_case(
+    case_id: str,
+    repository: MedicalCaseRepository
+):
     """
-    Return metadata stored for a case.
+    Return the stored case, or raise 404 when it does not exist.
     """
 
-    if case_id in cases:
-        return cases[case_id]
+    validate_case_id(case_id)
 
-    case_dir = UPLOAD_DIR / case_id
+    case = repository.get_case(case_id)
 
-    if not case_dir.exists():
+    if case is None:
         raise HTTPException(
             status_code=404,
             detail=f"Case not found: {case_id}"
         )
 
-    return {
-        "case_id": case_id,
-        "status": "existing"
-    }
+    return case
+
+
+def case_file_summary(case_id: str):
+    """
+    Summarise the uploaded DICOM files of a case from disk.
+
+    Returns:
+        (selected_series_uid, files_uploaded)
+
+    DICOM files are not stored in PostgreSQL, so these two values
+    are derived from the case folder instead of being duplicated.
+    """
+
+    series_root = UPLOAD_DIR / case_id / "series"
+
+    latest_series = find_latest_series_dir(series_root)
+
+    if latest_series is None:
+        return None, 0
+
+    return (
+        latest_series.name,
+        len(get_dicom_files(latest_series))
+    )
 
 
 # ============================================================
@@ -379,24 +437,64 @@ def root():
     "/cases",
     response_model=CaseCreateResponse
 )
-def create_case():
+def create_case(db: Session = Depends(get_db)):
 
-    case_id = get_next_case_id()
+    repository = MedicalCaseRepository(db)
+    audit = AuditService(db)
 
-    case_dir = get_case_dir(case_id)
-    series_root = case_dir / "series"
+    # Two requests can pick the same next ID at the same time.
+    # The primary key rejects the second insert, so pick again.
+    for _attempt in range(3):
+
+        case_id = get_next_case_id(repository)
+
+        try:
+
+            repository.create_case(
+                case_id=case_id,
+                modality=DEFAULT_MODALITY,
+                body_region=DEFAULT_BODY_REGION,
+                clinical_question=DEFAULT_CLINICAL_QUESTION,
+                status="created",
+            )
+
+            audit.record_event(
+                event_id=f"{case_id}-created",
+                case_id=case_id,
+                actor_type="system",
+                action="case_created",
+                entity_type="case",
+                entity_id=case_id,
+                metadata={
+                    "modality": DEFAULT_MODALITY,
+                    "body_region": DEFAULT_BODY_REGION,
+                    "clinical_question": (
+                        DEFAULT_CLINICAL_QUESTION
+                    ),
+                },
+            )
+
+            db.commit()
+
+            break
+
+        except IntegrityError:
+
+            db.rollback()
+
+    else:
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not allocate a case ID. Please retry."
+        )
+
+    series_root = get_case_dir(case_id) / "series"
 
     series_root.mkdir(
         parents=True,
         exist_ok=True
     )
-
-    cases[case_id] = {
-        "case_id": case_id,
-        "status": "created",
-        "selected_series_uid": None,
-        "files_uploaded": 0
-    }
 
     return {
         "case_id": case_id,
@@ -409,11 +507,26 @@ def create_case():
 # ============================================================
 
 @app.get("/cases/{case_id}")
-def get_case(case_id: str):
+def get_case(
+    case_id: str,
+    db: Session = Depends(get_db)
+):
 
-    validate_case_id(case_id)
+    case = require_case(
+        case_id,
+        MedicalCaseRepository(db)
+    )
 
-    return get_case_metadata(case_id)
+    selected_series_uid, files_uploaded = (
+        case_file_summary(case_id)
+    )
+
+    return {
+        "case_id": case.case_id,
+        "status": case.status,
+        "selected_series_uid": selected_series_uid,
+        "files_uploaded": files_uploaded
+    }
 
 
 # ============================================================
@@ -423,7 +536,8 @@ def get_case(case_id: str):
 @app.post("/cases/{case_id}/upload")
 async def upload_dicom(
     case_id: str,
-    files: list[UploadFile] = File(...)
+    files: list[UploadFile] = File(...),
+    db: Session = Depends(get_db)
 ):
     """
     Upload one or multiple DICOM files.
@@ -436,7 +550,12 @@ async def upload_dicom(
     to be selected in one request.
     """
 
-    validate_case_id(case_id)
+    repository = MedicalCaseRepository(db)
+
+    require_case(
+        case_id,
+        repository
+    )
 
     if not files:
         raise HTTPException(
@@ -680,32 +799,36 @@ async def upload_dicom(
         )
 
     # --------------------------------------------------------
-    # STEP 6: Update case registry
+    # STEP 6: Record the upload in PostgreSQL
     # --------------------------------------------------------
+    #
+    # The files are already on disk at this point. If the database
+    # write fails, the request returns an error and the files stay
+    # on disk, but the case status is not advanced.
 
-    if case_id not in cases:
+    case = require_case(
+        case_id,
+        repository
+    )
 
-        cases[case_id] = {
-            "case_id": case_id,
-            "status": "uploaded",
-            "selected_series_uid": series_uid,
-            "files_uploaded": 0
-        }
+    case.status = "uploaded"
 
-    cases[case_id][
-        "selected_series_uid"
-    ] = series_uid
+    AuditService(db).record_event(
+        event_id=f"{case_id}-upload-{uuid.uuid4().hex[:12]}",
+        case_id=case_id,
+        actor_type="system",
+        action="dicom_uploaded",
+        entity_type="case",
+        entity_id=case_id,
+        metadata={
+            "study_instance_uid": study_uid,
+            "series_instance_uid": series_uid,
+            "uploaded_count": len(saved_files),
+            "files": saved_files,
+        },
+    )
 
-    cases[case_id][
-        "status"
-    ] = "uploaded"
-
-    cases[case_id][
-        "files_uploaded"
-    ] = cases[case_id].get(
-        "files_uploaded",
-        0
-    ) + len(saved_files)
+    db.commit()
 
     all_series_files = get_dicom_files(
         series_dir
@@ -733,6 +856,12 @@ def list_series(case_id: str):
     validate_case_id(case_id)
 
     series_root = get_series_root(case_id)
+
+    latest_series = find_latest_series_dir(series_root)
+
+    selected_series_uid = (
+        latest_series.name if latest_series else None
+    )
 
     series_list = []
 
@@ -801,12 +930,7 @@ def list_series(case_id: str):
                 "series_description": series_description,
                 "slice_count": len(dicom_files),
                 "selected": (
-                    cases.get(
-                        case_id,
-                        {}
-                    ).get(
-                        "selected_series_uid"
-                    ) == series_uid
+                    selected_series_uid == series_uid
                 )
             }
         )

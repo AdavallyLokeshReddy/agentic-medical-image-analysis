@@ -61,6 +61,11 @@ class MedicalCaseRepository:
 
         return self.session.scalar(statement)
 
+    def list_case_ids(self) -> list[str]:
+        statement = select(CaseModel.case_id)
+
+        return list(self.session.scalars(statement))
+
     # ------------------------------------------------------------------
     # Evidence
     # ------------------------------------------------------------------
