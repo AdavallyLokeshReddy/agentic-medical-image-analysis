@@ -23,6 +23,10 @@ def test_frontend_shell_and_assets_are_served():
     assert js.status_code == 200
     assert "purple" not in css.text.lower()
     assert "backdrop-filter" not in css.text.lower()
+    # Pristine white theme with restrained emerald accent.
+    assert "color-scheme:light" in css.text
+    assert "--ivory" in css.text
+    assert "--emerald" in css.text
 
 
 def test_frontend_is_connected_to_real_workflow_endpoints():
