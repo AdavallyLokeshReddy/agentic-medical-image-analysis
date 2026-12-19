@@ -9,7 +9,8 @@ from typing import Optional
 import numpy as np
 import pydicom
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,6 +21,7 @@ from database.repository import MedicalCaseRepository
 from preprocessing.ct_preprocessing import preprocess_ct_series
 from workflow_service import (
     StubICHTool,
+    analysis_summary,
     analyze_case,
     audit_trail,
     latest_report,
@@ -47,6 +49,9 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
+app.mount("/app", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
 
 
 # ============================================================
@@ -474,8 +479,15 @@ def root():
     return {
         "application": "Agentic Medical AI Backend",
         "version": "1.0.0",
-        "status": "running"
+        "status": "running",
+        "ui": "/app/",
+        "docs": "/docs",
     }
+
+
+@app.get("/ui", include_in_schema=False)
+def ui_redirect():
+    return RedirectResponse(url="/app/")
 
 
 # ============================================================
@@ -978,6 +990,18 @@ def analyze(
 # ============================================================
 # REPORT, HUMAN REVIEW AND AUDIT
 # ============================================================
+
+@app.get("/cases/{case_id}/analysis")
+def get_analysis(case_id: str, db: Session = Depends(get_db)):
+    require_case(case_id, MedicalCaseRepository(db))
+    summary = analysis_summary(db, case_id)
+    if summary is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No analysis evidence exists for this case yet.",
+        )
+    return summary
+
 
 @app.get("/cases/{case_id}/report")
 def get_report(case_id: str, db: Session = Depends(get_db)):

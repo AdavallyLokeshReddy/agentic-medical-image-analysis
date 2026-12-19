@@ -1,0 +1,55 @@
+"""Custom workstation frontend is served same-origin by FastAPI."""
+
+from fastapi.testclient import TestClient
+
+import main
+
+
+client = TestClient(main.app)
+
+
+def test_frontend_shell_and_assets_are_served():
+    page = client.get("/app/")
+    assert page.status_code == 200
+    assert "Governed Imaging" in page.text
+    assert "RESEARCH PROTOTYPE" in page.text
+    assert 'id="analyze"' in page.text
+    assert 'id="review-accept"' in page.text
+    assert 'id="audit"' in page.text
+
+    css = client.get("/app/styles.css")
+    js = client.get("/app/app.js")
+    assert css.status_code == 200
+    assert js.status_code == 200
+    assert "purple" not in css.text.lower()
+    assert "backdrop-filter" not in css.text.lower()
+
+
+def test_frontend_is_connected_to_real_workflow_endpoints():
+    js = client.get("/app/app.js").text
+    for fragment in [
+        'api("/health")',
+        'api("/cases",{method:"POST"})',
+        "/upload",
+        "/series",
+        "/image-info",
+        "/ct-data",
+        "/series-info",
+        "/preview",
+        "/analyze",
+        "/analysis",
+        "/report",
+        "/review/${action}",
+        "/audit",
+        "503",
+        "409",
+        "demo stub",
+    ]:
+        assert fragment in js
+
+
+def test_ui_redirect_and_root_advertise_frontend():
+    redirect = client.get("/ui", follow_redirects=False)
+    assert redirect.status_code in {307, 308}
+    assert redirect.headers["location"] == "/app/"
+    assert client.get("/").json()["ui"] == "/app/"
