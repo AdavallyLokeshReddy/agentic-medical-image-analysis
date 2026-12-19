@@ -30,9 +30,6 @@ HAS_SKP = importlib.util.find_spec("skp") is not None
 # Modules that import the optional external `skp` package at import time.
 NEEDS_SKP = {
     "backend/tests/test_ct3_governed_integration.py",
-    "backend/tests/test_evidence_objects.py",
-    "backend/tests/test_verification_integration.py",
-    "tests/test_verification_integration.py",
 }
 
 # Modules that need a running PostgreSQL server.
@@ -46,7 +43,7 @@ NEEDS_DB = {
 }
 
 WHOLE_BODY_WEIGHTS = (
-    BACKEND / "models/monai/wholeBody_ct_segmentation/wholeBody_ct_segmentation/models/model.pt"
+    BACKEND / "models/monai/wholeBody_ct_segmentation/models/model.pt"
 )
 LUNG_WEIGHTS = BACKEND / "models/monai/lung_nodule_ct_detection/models/model.pt"
 LUNG_CASE = BACKEND / "uploads/CASE-LUNG-0001/series"
