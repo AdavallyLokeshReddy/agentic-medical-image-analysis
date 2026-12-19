@@ -1215,13 +1215,19 @@ python -m pytest
 
 ### What a fresh clone can and cannot run
 
-Tests that need things this repository intentionally does not contain are **skipped with a stated reason** instead of failing:
+Model-wrapper tests run in CI with tiny synthetic DICOM series, fake detector
+outputs and randomly initialized tiny networks. They verify preprocessing,
+geometry, postprocessing, checkpoint serialization, schemas and governance
+plumbing; they do **not** measure trained-model accuracy.
+
+Only tests that genuinely need private assets are **skipped with a stated
+reason** instead of failing:
 
 | Needs | Where it comes from | Without it |
 | --- | --- | --- |
-| PostgreSQL | a local server, set through `DATABASE_URL` (see `.env.example`) | database tests are skipped |
-| Model weights (`model.pt`) | MONAI model zoo bundles, kept outside the repo | model-loading and inference tests are skipped |
-| Test CT series (`backend/uploads/CASE-LUNG-0001/series`) | local imaging data, kept outside the repo | the CT integration test is skipped |
+| PostgreSQL | a local server, set through `DATABASE_URL` (see `.env.example`) | database tests are skipped locally; CI provides PostgreSQL |
+| Real model weights (`model.pt`) | MONAI model zoo bundles, kept outside the repo | explicitly labelled genuine checkpoint/inference tests are skipped |
+| Real test CT series (`backend/uploads/CASE-LUNG-0001/series`) | local imaging data, kept outside the repo | explicitly labelled genuine lung/CT-2 integration tests are skipped |
 | `skp` package | external research code base for the head CT hemorrhage model | the tests that import it are not collected |
 
 `pytest` prints the reason for every skip.
