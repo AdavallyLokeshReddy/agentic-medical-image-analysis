@@ -669,6 +669,17 @@ class StubICHTool(MedicalAITool):
 
     def run(self, input_data: dict[str, Any]) -> dict[str, Any]:
         volume = input_data["volume"]
+        slice_count = int(volume.shape[0])
+        # slice_index is 0-based (as in the real ICH tool), so a 1-slice
+        # volume may only cite slice 0 -- never invent a slice 1.
+        supporting_slices = [
+            item
+            for item in (
+                {"slice_index": 0, "probability": 0.88},
+                {"slice_index": 1, "probability": 0.91},
+            )
+            if item["slice_index"] < slice_count
+        ]
         return {
             "tool": self.name,
             "status": "completed",
@@ -685,11 +696,8 @@ class StubICHTool(MedicalAITool):
                 },
             },
             "series": {
-                "slice_count": int(volume.shape[0]),
-                "supporting_slices": [
-                    {"slice_index": 0, "probability": 0.88},
-                    {"slice_index": 1, "probability": 0.91},
-                ],
+                "slice_count": slice_count,
+                "supporting_slices": supporting_slices,
             },
             "evidence": {
                 "model": "demo-stub",
