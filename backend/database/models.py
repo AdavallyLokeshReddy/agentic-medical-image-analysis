@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -96,7 +96,7 @@ class EvidenceModel(Base):
     )
 
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON(), "sqlite"),
         nullable=True,
     )
 
@@ -125,14 +125,20 @@ class HumanReviewModel(Base):
         index=True,
     )
 
-    reviewer_id: Mapped[str] = mapped_column(
+    report_id: Mapped[str | None] = mapped_column(
         String(100),
-        nullable=False,
+        nullable=True,
+        index=True,
     )
 
-    decision: Mapped[str] = mapped_column(
+    reviewer_id: Mapped[str | None] = mapped_column(
         String(100),
-        nullable=False,
+        nullable=True,
+    )
+
+    decision: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
     )
 
     status: Mapped[str] = mapped_column(
@@ -146,12 +152,27 @@ class HumanReviewModel(Base):
     )
 
     evidence_ids: Mapped[list[str] | None] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON(), "sqlite"),
         nullable=True,
     )
 
     verification_ids: Mapped[list[str] | None] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON(), "sqlite"),
+        nullable=True,
+    )
+
+    reviewer_comments: Mapped[list[str] | None] = mapped_column(
+        JSONB().with_variant(JSON(), "sqlite"),
+        nullable=True,
+    )
+
+    modified_observations: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB().with_variant(JSON(), "sqlite"),
+        nullable=True,
+    )
+
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
         nullable=True,
     )
 
@@ -164,6 +185,28 @@ class HumanReviewModel(Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+
+
+class ReportModel(Base):
+    """Persistent structured draft report for a case."""
+
+    __tablename__ = "reports"
+
+    report_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    case_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(50), nullable=False)
+    report_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB().with_variant(JSON(), "sqlite"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
     )
 
 
@@ -191,12 +234,12 @@ class VerificationModel(Base):
     )
 
     categories: Mapped[list[str] | None] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON(), "sqlite"),
         nullable=True,
     )
 
     findings: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON(), "sqlite"),
         nullable=True,
     )
 
@@ -241,7 +284,7 @@ class TriageModel(Base):
     )
 
     evidence_ids: Mapped[list[str] | None] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON(), "sqlite"),
         nullable=True,
     )
 
@@ -392,6 +435,6 @@ class AuditEventModel(Base):
     )
 
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON(), "sqlite"),
         nullable=True,
     )

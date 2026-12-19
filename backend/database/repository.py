@@ -9,6 +9,7 @@ from database.models import (
     CommunicationModel,
     EvidenceModel,
     HumanReviewModel,
+    ReportModel,
     TriageModel,
     VerificationModel,
 )
@@ -117,22 +118,28 @@ class MedicalCaseRepository:
         self,
         review_id: str,
         case_id: str,
-        reviewer_id: str,
-        decision: str,
+        reviewer_id: str | None,
+        decision: str | None,
         status: str,
         reason: str | None = None,
         evidence_ids: list[str] | None = None,
         verification_ids: list[str] | None = None,
+        report_id: str | None = None,
+        reviewer_comments: list[str] | None = None,
+        modified_observations: list[dict[str, Any]] | None = None,
     ) -> HumanReviewModel:
         review = HumanReviewModel(
             review_id=review_id,
             case_id=case_id,
+            report_id=report_id,
             reviewer_id=reviewer_id,
             decision=decision,
             status=status,
             reason=reason,
             evidence_ids=evidence_ids,
             verification_ids=verification_ids,
+            reviewer_comments=reviewer_comments,
+            modified_observations=modified_observations,
         )
 
         self.session.add(review)
@@ -161,6 +168,43 @@ class MedicalCaseRepository:
         )
 
         return list(self.session.scalars(statement).all())
+
+    def latest_human_review(self, case_id: str) -> HumanReviewModel | None:
+        statement = (
+            select(HumanReviewModel)
+            .where(HumanReviewModel.case_id == case_id)
+            .order_by(HumanReviewModel.created_at.desc())
+        )
+        return self.session.scalars(statement).first()
+
+    # ------------------------------------------------------------------
+    # Reports
+    # ------------------------------------------------------------------
+
+    def add_report(
+        self,
+        report_id: str,
+        case_id: str,
+        status: str,
+        report: dict[str, Any],
+    ) -> ReportModel:
+        row = ReportModel(
+            report_id=report_id,
+            case_id=case_id,
+            status=status,
+            report_json=report,
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def latest_report(self, case_id: str) -> ReportModel | None:
+        statement = (
+            select(ReportModel)
+            .where(ReportModel.case_id == case_id)
+            .order_by(ReportModel.created_at.desc())
+        )
+        return self.session.scalars(statement).first()
 
     # ------------------------------------------------------------------
     # Verifications

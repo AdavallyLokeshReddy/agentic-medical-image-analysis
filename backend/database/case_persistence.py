@@ -136,6 +136,17 @@ class CaseStatePersistence:
             )
 
             if existing is not None:
+                existing.report_id = review.report_id
+                existing.reviewer_id = review.reviewer_id
+                existing.decision = (
+                    review.decision.value if review.decision is not None else None
+                )
+                existing.status = review.status.value
+                existing.reason = review.intervention_reason
+                existing.evidence_ids = review.reviewed_evidence_ids
+                existing.verification_ids = review.reviewed_verification_ids
+                existing.reviewer_comments = review.reviewer_comments
+                existing.modified_observations = review.modified_observations
                 continue
 
             self.repository.add_human_review(
@@ -153,6 +164,9 @@ class CaseStatePersistence:
                 verification_ids=(
                     review.reviewed_verification_ids
                 ),
+                report_id=review.report_id,
+                reviewer_comments=review.reviewer_comments,
+                modified_observations=review.modified_observations,
             )
 
         self.session.flush()
@@ -285,4 +299,4 @@ class CaseStatePersistence:
         self.save_triage(case_state)
         self.save_communications(case_state)
 
-        self.session.commit()
+        self.session.flush()
