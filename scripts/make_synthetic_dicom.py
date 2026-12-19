@@ -29,6 +29,10 @@ def write_slice(path: Path, instance: int, z: float, value: int) -> None:
     ds.SOPClassUID = CTImageStorage
     ds.SOPInstanceUID = sop_uid
     ds.Modality = "CT"
+    # Explicit synthetic markers: the public demo rejects DICOM files with
+    # patient-identifying fields unless they carry SYNTHETIC markers.
+    ds.PatientName = "SYNTHETIC^DEMO"
+    ds.PatientID = "SYNTHETIC-DEMO"
     ds.StudyInstanceUID = STUDY_UID
     ds.SeriesInstanceUID = SERIES_UID
     ds.SeriesDescription = "Synthetic Lean v1 demo series"
