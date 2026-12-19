@@ -1078,16 +1078,11 @@ source .venv/bin/activate
 
 
 
-Install the dependencies (Python 3.10 or newer; tested with 3.13):
+Install the pinned CPU build of PyTorch first (Python 3.10 or newer; tested with 3.13), then the remaining dependencies:
 
 ```bash
+pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-dev.txt
-```
-
-On a machine without a GPU, install the CPU build of PyTorch first to avoid a very large download:
-
-```bash
-pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
 Run the tests from the repository root:

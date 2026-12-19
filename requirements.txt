@@ -2,11 +2,13 @@
 # Tested with Python 3.13. Python 3.10 or newer is required (the code uses `X | Y` type hints).
 #
 # On a machine without a GPU, install the CPU build of PyTorch first to avoid a multi-GB download:
-#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
 
-numpy>=1.26
-torch>=2.2
-monai>=1.3
+numpy>=1.26,<2.4
+# Torch/MONAI are pinned as a compatible pair: newer Torch removed
+# torch.jit.interface, which MONAI imports during test collection.
+torch==2.8.0
+monai==1.3.2
 pydicom>=2.4
 nibabel>=5.2
 pillow>=10.0
