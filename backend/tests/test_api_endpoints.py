@@ -1,18 +1,30 @@
 """API tests for the FastAPI case-workflow endpoints.
 
 The tests use synthetic DICOM slices generated in memory, so they need no
-patient data, model weights or PostgreSQL server.
+patient data or model weights. Cases and audit events are stored in
+PostgreSQL, so these tests need a reachable database (DATABASE_URL) and are
+skipped when there is none.
+
+Before each test the tables are emptied. That only happens on a database
+whose name ends in "_test" (or when ALLOW_TEST_DB_RESET=1), the same rule
+conftest.py uses, so a real database is never touched.
 """
 
 from io import BytesIO
+
+import os
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
+from sqlalchemy import text
 
 import main
+from database.connection import SessionLocal, engine
+from database.models import Base
+from database.repository import MedicalCaseRepository
 
 
 STUDY_UID = "1.2.826.0.1.3680043.8.498.1001"
@@ -21,12 +33,44 @@ SERIES_UID = "1.2.826.0.1.3680043.8.498.1002"
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
+    database_name = engine.url.database or ""
+
+    if not (
+        database_name.endswith("_test")
+        or os.getenv("ALLOW_TEST_DB_RESET") == "1"
+    ):
+        pytest.skip(
+            "API tests empty the database tables; use a database "
+            "whose name ends in _test"
+        )
+
+    Base.metadata.create_all(bind=engine)
+
+    table_names = ", ".join(
+        table.name for table in Base.metadata.sorted_tables
+    )
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(f"TRUNCATE TABLE {table_names} RESTART IDENTITY CASCADE")
+        )
+
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()
     monkeypatch.setattr(main, "UPLOAD_DIR", upload_dir)
-    monkeypatch.setattr(main, "cases", {})
+
     with TestClient(main.app) as test_client:
         yield test_client
+
+
+@pytest.fixture()
+def repository():
+    session = SessionLocal()
+
+    try:
+        yield MedicalCaseRepository(session)
+    finally:
+        session.close()
 
 
 def make_dicom_bytes(
@@ -277,3 +321,68 @@ def test_duplicate_filename_upload_is_renamed_not_overwritten(client):
     assert response.status_code == 200
     assert response.json()["files"] == ["slice-1_1.dcm"]
     assert response.json()["series_file_count"] == 3
+
+
+def test_create_case_persists_row_and_audit_event(client, repository):
+    case_id = create_case(client)
+
+    stored = repository.get_case(case_id)
+    assert stored is not None
+    assert stored.status == "created"
+    assert stored.modality == "CT"
+    assert stored.body_region == "head"
+
+    events = repository.list_audit_events(case_id)
+    assert [event.action for event in events] == ["case_created"]
+    assert events[0].entity_id == case_id
+    assert events[0].metadata_json["modality"] == "CT"
+
+
+def test_case_ids_continue_from_the_database(client):
+    first = create_case(client)
+    second = create_case(client)
+
+    assert (first, second) == ("CASE-0001", "CASE-0002")
+
+
+def test_upload_updates_status_and_writes_audit_event(client, repository):
+    case_id = create_case(client)
+    upload_series(client, case_id)
+
+    assert repository.get_case(case_id).status == "uploaded"
+
+    events = repository.list_audit_events(case_id)
+    assert [event.action for event in events] == [
+        "case_created",
+        "dicom_uploaded",
+    ]
+
+    metadata = events[1].metadata_json
+    assert metadata["series_instance_uid"] == SERIES_UID
+    assert metadata["uploaded_count"] == 2
+    assert metadata["files"] == ["slice-1.dcm", "slice-2.dcm"]
+
+
+def test_failed_upload_does_not_change_status_or_audit(client, repository):
+    case_id = create_case(client)
+
+    response = client.post(
+        f"/cases/{case_id}/upload",
+        files=[("files", ("notes.txt", b"not dicom", "text/plain"))],
+    )
+    assert response.status_code == 400
+
+    assert repository.get_case(case_id).status == "created"
+
+    events = repository.list_audit_events(case_id)
+    assert [event.action for event in events] == ["case_created"]
+
+
+def test_upload_to_unknown_case_returns_404(client):
+    response = client.post(
+        "/cases/CASE-9999/upload",
+        files=[("files", ("slice-1.dcm", make_dicom_bytes(), "application/dicom"))],
+    )
+
+    assert response.status_code == 404
+    assert "Case not found" in response.json()["detail"]

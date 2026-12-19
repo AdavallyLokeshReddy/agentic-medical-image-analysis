@@ -37,6 +37,7 @@ NEEDS_SKP = {
 
 # Modules that need a running PostgreSQL server.
 NEEDS_DB = {
+    "test_api_endpoints.py",
     "test_audit.py",
     "test_case_audit.py",
     "test_case_persistence.py",
