@@ -15,19 +15,31 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database.audit import AuditService
-from database.connection import get_db
+from database.connection import get_db, init_db
 from database.repository import MedicalCaseRepository
 from preprocessing.ct_preprocessing import preprocess_ct_series
+from workflow_service import StubICHTool, analyze_case
 
 
 # ============================================================
 # APP CONFIGURATION
 # ============================================================
 
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    if os.getenv("INIT_DB", "0") == "1":
+        init_db()
+    yield
+
+
 app = FastAPI(
     title="Agentic Medical AI Backend",
-    description="Backend foundation for Agentic AI Medical Image Analysis",
-    version="0.5.0",
+    description="Lean v1 governed CT workflow research prototype",
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 
@@ -63,6 +75,30 @@ DEFAULT_CLINICAL_QUESTION = (
 class CaseCreateResponse(BaseModel):
     case_id: str
     status: str
+
+
+class AnalyzeRequest(BaseModel):
+    series_uid: Optional[str] = None
+
+
+def get_ich_tool():
+    """Load the real ICH wrapper lazily; tests override this dependency."""
+
+    if os.getenv("DEMO_STUB_ICH", "0") == "1":
+        return StubICHTool()
+    try:
+        from tools.ich_detection import ICHDetectionTool
+
+        return ICHDetectionTool()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "ICH model runtime is unavailable in this environment. "
+                "Install the external skp code and model weights, or "
+                "inject a compatible tool for testing."
+            ),
+        ) from exc
 
 
 # ============================================================
@@ -424,7 +460,7 @@ def case_file_summary(case_id: str):
 def root():
     return {
         "application": "Agentic Medical AI Backend",
-        "version": "0.5.0",
+        "version": "1.0.0",
         "status": "running"
     }
 
@@ -844,6 +880,86 @@ async def upload_dicom(
         "modality": "CT",
         "files": saved_files
     }
+
+
+# ============================================================
+# ANALYZE CASE (Lean v1 governed CT/ICH path)
+# ============================================================
+
+@app.post("/cases/{case_id}/analyze")
+def analyze(
+    case_id: str,
+    request: AnalyzeRequest | None = None,
+    db: Session = Depends(get_db),
+    tool=Depends(get_ich_tool),
+):
+    """Synchronously analyze one uploaded CT series.
+
+    One analysis per case: only ``uploaded`` cases may enter, and a
+    successful run moves the case to ``requires_review``.
+    """
+
+    repository = MedicalCaseRepository(db)
+    case = require_case(case_id, repository)
+    if case.status != "uploaded":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Case {case_id} is '{case.status}'; analysis requires "
+                "an uploaded case and can run only once."
+            ),
+        )
+
+    series_root = UPLOAD_DIR / case_id / "series"
+    if request and request.series_uid:
+        if not re.fullmatch(r"[0-9.]+", request.series_uid):
+            raise HTTPException(status_code=400, detail="Invalid SeriesInstanceUID.")
+        series_dir = series_root / request.series_uid
+        selected_uid = request.series_uid
+    else:
+        latest = find_latest_series_dir(series_root)
+        if latest is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Case is uploaded but no DICOM series was found on disk.",
+            )
+        series_dir = latest
+        selected_uid = latest.name
+
+    dicom_files = get_dicom_files(series_dir) if series_dir.exists() else []
+    if not dicom_files:
+        raise HTTPException(status_code=404, detail="No DICOM files found for series.")
+
+    try:
+        processed = preprocess_ct_series([str(path) for path in dicom_files])
+        first = pydicom.dcmread(str(dicom_files[0]), stop_before_pixels=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not preprocess CT series: {exc}",
+        ) from exc
+
+    try:
+        return analyze_case(
+            db,
+            case_id=case_id,
+            clinical_question=case.clinical_question,
+            tool=tool,
+            volume=processed["volume"],
+            voxel_spacing=processed["voxel_spacing"],
+            study_uid=str(getattr(first, "StudyInstanceUID", "")),
+            series_uid=selected_uid,
+            slice_count=len(dicom_files),
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Analysis workflow failed: {exc}",
+        ) from exc
 
 
 # ============================================================

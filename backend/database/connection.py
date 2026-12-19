@@ -37,3 +37,11 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def init_db() -> None:
+    """Create Lean v1 tables if they do not exist yet."""
+
+    from database.models import Base
+
+    Base.metadata.create_all(bind=engine)
