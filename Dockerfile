@@ -1,7 +1,7 @@
 FROM python:3.13-slim
 
 # INSTALL_ML=1 (default) preserves the full research image.
-# INSTALL_ML=0 builds the slim public-demo image used on Oracle ARM:
+# INSTALL_ML=0 builds the slim public-demo image used on Render:
 # governed workflow + labelled stub, without Torch/MONAI/model bundles.
 ARG INSTALL_ML=1
 
@@ -35,6 +35,7 @@ WORKDIR /app/backend
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"
+  CMD python -c "import os,urllib.request; urllib.request.urlopen(f\"http://127.0.0.1:{os.getenv('PORT','8000')}/health\", timeout=4)"
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Render injects PORT; local Docker defaults to 8000.
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -2,6 +2,7 @@ import io
 import os
 import re
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -19,6 +20,7 @@ from database.audit import AuditService
 from database.connection import get_db, init_db
 from database.repository import MedicalCaseRepository
 from preprocessing.ct_preprocessing import preprocess_ct_series
+from storage import DicomStorage
 from workflow_service import (
     StubICHTool,
     analysis_summary,
@@ -62,6 +64,12 @@ BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+_storage_client_override = None
+
+
+def get_storage() -> DicomStorage:
+    """Storage boundary: private Backblaze B2/S3 when configured, local disk otherwise."""
+    return DicomStorage(UPLOAD_DIR, client=_storage_client_override)
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -89,7 +97,7 @@ def upload_limits() -> tuple[int, int, int]:
 # ============================================================
 #
 # Cases are stored in PostgreSQL (see database/). DICOM files stay
-# on disk under UPLOAD_DIR. The API currently supports one workflow:
+# in private Backblaze B2/S3 object storage when configured, else under UPLOAD_DIR. The API currently supports one workflow:
 # non-contrast head CT, so new cases start with these defaults.
 
 DEFAULT_MODALITY = "CT"
@@ -191,101 +199,6 @@ def get_case_dir(case_id: str) -> Path:
     return case_dir
 
 
-def get_series_root(case_id: str) -> Path:
-    """
-    Return:
-        uploads/CASE-XXXX/series/
-    """
-
-    case_dir = get_case_dir(case_id)
-
-    series_root = case_dir / "series"
-    series_root.mkdir(parents=True, exist_ok=True)
-
-    return series_root
-
-
-def get_series_dir(case_id: str, series_uid: str) -> Path:
-    """
-    Return the directory for one DICOM series.
-
-    Example:
-        uploads/
-            CASE-0003/
-                series/
-                    1.2.840....../
-                        image_0.dcm
-                        image_1.dcm
-    """
-
-    series_root = get_series_root(case_id)
-
-    # DICOM UIDs contain dots and numbers.
-    # We still prevent path traversal characters.
-    if not re.fullmatch(r"[0-9.]+", series_uid):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid SeriesInstanceUID."
-        )
-
-    series_dir = series_root / series_uid
-    series_dir.mkdir(parents=True, exist_ok=True)
-
-    return series_dir
-
-
-def get_dicom_files(series_dir: Path):
-    """
-    Return all DICOM files in a series directory.
-    """
-
-    if not series_dir.exists():
-        return []
-
-    return sorted(
-        [
-            path
-            for path in series_dir.iterdir()
-            if path.is_file() and path.suffix.lower() == ".dcm"
-        ],
-        key=lambda path: path.name
-    )
-
-
-def read_dicom_metadata(file_path: Path):
-    """
-    Read only the DICOM metadata required for validation.
-    """
-
-    try:
-        ds = pydicom.dcmread(
-            str(file_path),
-            stop_before_pixels=True
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Could not read DICOM file: {file_path.name}"
-        ) from exc
-
-    modality = str(getattr(ds, "Modality", "")).upper()
-
-    study_uid = str(
-        getattr(ds, "StudyInstanceUID", "")
-    )
-
-    series_uid = str(
-        getattr(ds, "SeriesInstanceUID", "")
-    )
-
-    return {
-        "dataset": ds,
-        "modality": modality,
-        "study_instance_uid": study_uid,
-        "series_instance_uid": series_uid,
-    }
-
-
 def validate_dicom_file(file_path: Path):
     """
     Validate one DICOM file for CT processing.
@@ -339,78 +252,28 @@ def validate_dicom_file(file_path: Path):
     return ds
 
 
-def find_latest_series_dir(series_root: Path) -> Optional[Path]:
+from contextlib import contextmanager as _contextmanager
+
+
+@_contextmanager
+def selected_series(case_id: str, series_uid: Optional[str] = None):
+    """Yield (series_uid, local DICOM paths), downloading from B2 if needed.
+
+    Remote files live only in a temporary directory for the duration of
+    the request and are removed when the context exits.
     """
-    Return the most recently modified series directory that holds
-    DICOM files, or None when the case has no uploaded series.
-
-    The most recently uploaded series is the case's selected series.
-    """
-
-    if not series_root.exists():
-        return None
-
-    series_dirs = [
-        path
-        for path in series_root.iterdir()
-        if path.is_dir() and get_dicom_files(path)
-    ]
-
-    if not series_dirs:
-        return None
-
-    return max(
-        series_dirs,
-        key=lambda path: path.stat().st_mtime
-    )
-
-
-def select_series(
-    case_id: str,
-    series_uid: Optional[str] = None
-):
-    """
-    Select a series for processing.
-
-    If series_uid is provided:
-        use that exact series.
-
-    Otherwise:
-        use the case's selected_series_uid.
-
-    If neither exists:
-        select the most recently modified series directory.
-    """
-
-    series_root = get_series_root(case_id)
-
-    if series_uid:
-        series_dir = get_series_dir(case_id, series_uid)
-
-        if not series_dir.exists():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Series not found: {series_uid}"
-            )
-
-        if not get_dicom_files(series_dir):
-            raise HTTPException(
-                status_code=404,
-                detail=f"No DICOM files found in series: {series_uid}"
-            )
-
-        return series_uid, series_dir
-
-    latest_series = find_latest_series_dir(series_root)
-
-    if latest_series is None:
-        raise HTTPException(
-            status_code=404,
-            detail="No DICOM series found for this case."
+    validate_case_id(case_id)
+    if series_uid and not re.fullmatch(r"[0-9.]+", series_uid):
+        raise HTTPException(status_code=400, detail="Invalid SeriesInstanceUID.")
+    try:
+        with get_storage().materialize(case_id, series_uid) as selected:
+            yield selected
+    except FileNotFoundError as exc:
+        detail = (
+            f"No DICOM files found in series: {series_uid}"
+            if series_uid else "No DICOM series found for this case."
         )
-
-    return latest_series.name, latest_series
-
+        raise HTTPException(status_code=404, detail=detail) from exc
 
 def get_next_case_id(repository: MedicalCaseRepository) -> str:
     """
@@ -440,14 +303,11 @@ def get_next_case_id(repository: MedicalCaseRepository) -> str:
                 int(match.group(1))
             )
 
-    for case_dir in UPLOAD_DIR.iterdir():
-
-        if not case_dir.is_dir():
-            continue
+    for existing_case_id in get_storage().list_case_ids():
 
         match = re.fullmatch(
             r"CASE-(\d+)",
-            case_dir.name
+            existing_case_id
         )
 
         if match:
@@ -485,27 +345,9 @@ def require_case(
 
 
 def case_file_summary(case_id: str):
-    """
-    Summarise the uploaded DICOM files of a case from disk.
-
-    Returns:
-        (selected_series_uid, files_uploaded)
-
-    DICOM files are not stored in PostgreSQL, so these two values
-    are derived from the case folder instead of being duplicated.
-    """
-
-    series_root = UPLOAD_DIR / case_id / "series"
-
-    latest_series = find_latest_series_dir(series_root)
-
-    if latest_series is None:
-        return None, 0
-
-    return (
-        latest_series.name,
-        len(get_dicom_files(latest_series))
-    )
+    """Return (selected_series_uid, files_uploaded) from DICOM storage."""
+    validate_case_id(case_id)
+    return get_storage().summary(case_id)
 
 
 # ============================================================
@@ -591,12 +433,8 @@ def create_case(payload: CaseCreateRequest | None = Body(default=None), db: Sess
             detail="Could not allocate a case ID. Please retry."
         )
 
-    series_root = get_case_dir(case_id) / "series"
-
-    series_root.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    if not get_storage().remote:
+        (get_case_dir(case_id) / "series").mkdir(parents=True, exist_ok=True)
 
     return {
         "case_id": case_id,
@@ -736,21 +574,13 @@ async def upload_dicom(
             detail=f"Upload at most {max_files} DICOM files at a time.",
         )
 
-    case_dir = get_case_dir(case_id)
-    series_root = get_series_root(case_id)
-
     uploaded_files = []
 
     # --------------------------------------------------------
     # STEP 1: Save uploaded files temporarily
     # --------------------------------------------------------
 
-    temp_dir = case_dir / "_temp_upload"
-
-    temp_dir.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    temp_dir = Path(tempfile.mkdtemp(prefix="dicom-upload-"))
 
     total_upload_bytes = 0
 
@@ -778,6 +608,10 @@ async def upload_dicom(
                 )
 
             temp_path = temp_dir / original_name
+            counter = 1
+            while temp_path.exists():
+                temp_path = temp_dir / f"{Path(original_name).stem}_{counter}.dcm"
+                counter += 1
             file_bytes = 0
 
             with temp_path.open("wb") as buffer:
@@ -923,83 +757,37 @@ async def upload_dicom(
     series_uid = next(iter(series_uids))
 
     # --------------------------------------------------------
-    # STEP 4: Check whether this series already exists
+    # STEP 4/5: Save into private object storage (or local disk)
     # --------------------------------------------------------
-
-    series_dir = get_series_dir(
-        case_id,
-        series_uid
-    )
-
-    existing_files = get_dicom_files(
-        series_dir
-    )
-
-    # --------------------------------------------------------
-    # STEP 5: Save files into the series directory
-    # --------------------------------------------------------
-
-    saved_files = []
-
+    storage = get_storage()
+    used_names = storage.existing_names(case_id, series_uid)
+    to_save = []
+    for temp_path in uploaded_files:
+        name = temp_path.name
+        stem, suffix = Path(name).stem, Path(name).suffix
+        counter = 1
+        while name in used_names:
+            name = f"{stem}_{counter}{suffix}"
+            counter += 1
+        used_names.add(name)
+        to_save.append((temp_path, name))
     try:
-
-        for temp_path in uploaded_files:
-
-            destination = series_dir / temp_path.name
-
-            # Avoid accidental overwrite by giving duplicate
-            # filenames a unique suffix.
-            if destination.exists():
-
-                stem = destination.stem
-                suffix = destination.suffix
-
-                counter = 1
-
-                while destination.exists():
-
-                    destination = (
-                        series_dir
-                        / f"{stem}_{counter}{suffix}"
-                    )
-
-                    counter += 1
-
-            shutil.move(
-                str(temp_path),
-                str(destination)
-            )
-
-            saved_files.append(
-                destination.name
-            )
-
+        saved_files = storage.save_files(case_id, series_uid, to_save)
     except Exception as exc:
-
-        shutil.rmtree(
-            temp_dir,
-            ignore_errors=True
-        )
-
         raise HTTPException(
             status_code=500,
-            detail="Failed to save uploaded DICOM files."
+            detail="Failed to save uploaded DICOM files.",
         ) from exc
-
     finally:
-
-        shutil.rmtree(
-            temp_dir,
-            ignore_errors=True
-        )
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
     # --------------------------------------------------------
     # STEP 6: Record the upload in PostgreSQL
     # --------------------------------------------------------
     #
-    # The files are already on disk at this point. If the database
+    # The files are already in storage at this point. If the database
     # write fails, the request returns an error and the files stay
-    # on disk, but the case status is not advanced.
+    # in storage, but the case status is not advanced.
 
     case = require_case(
         case_id,
@@ -1025,9 +813,7 @@ async def upload_dicom(
 
     db.commit()
 
-    all_series_files = get_dicom_files(
-        series_dir
-    )
+    all_series_files = get_storage().list_series(case_id).get(series_uid, [])
 
     return {
         "case_id": case_id,
@@ -1069,56 +855,47 @@ def analyze(
             ),
         )
 
-    series_root = UPLOAD_DIR / case_id / "series"
-    if request and request.series_uid:
-        if not re.fullmatch(r"[0-9.]+", request.series_uid):
-            raise HTTPException(status_code=400, detail="Invalid SeriesInstanceUID.")
-        series_dir = series_root / request.series_uid
-        selected_uid = request.series_uid
-    else:
-        latest = find_latest_series_dir(series_root)
-        if latest is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Case is uploaded but no DICOM series was found on disk.",
-            )
-        series_dir = latest
-        selected_uid = latest.name
-
-    dicom_files = get_dicom_files(series_dir) if series_dir.exists() else []
-    if not dicom_files:
-        raise HTTPException(status_code=404, detail="No DICOM files found for series.")
-
+    requested_uid = request.series_uid if request else None
     try:
-        processed = preprocess_ct_series([str(path) for path in dicom_files])
-        first = pydicom.dcmread(str(dicom_files[0]), stop_before_pixels=True)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Could not preprocess CT series: {exc}",
-        ) from exc
-
-    try:
-        return analyze_case(
-            db,
-            case_id=case_id,
-            clinical_question=case.clinical_question,
-            tool=tool,
-            volume=processed["volume"],
-            voxel_spacing=processed["voxel_spacing"],
-            study_uid=str(getattr(first, "StudyInstanceUID", "")),
-            series_uid=selected_uid,
-            slice_count=len(dicom_files),
-        )
-    except HTTPException:
-        db.rollback()
+        series_context = selected_series(case_id, requested_uid)
+        selected_uid, dicom_files = series_context.__enter__()
+    except HTTPException as exc:
+        if exc.status_code == 404 and not requested_uid:
+            raise HTTPException(status_code=409, detail="Case is uploaded but no DICOM series was found in storage.") from exc
         raise
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"Analysis workflow failed: {exc}",
-        ) from exc
+    try:
+        try:
+            processed = preprocess_ct_series([str(path) for path in dicom_files])
+            first = pydicom.dcmread(str(dicom_files[0]), stop_before_pixels=True)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not preprocess CT series: {exc}",
+            ) from exc
+
+        try:
+            return analyze_case(
+                db,
+                case_id=case_id,
+                clinical_question=case.clinical_question,
+                tool=tool,
+                volume=processed["volume"],
+                voxel_spacing=processed["voxel_spacing"],
+                study_uid=str(getattr(first, "StudyInstanceUID", "")),
+                series_uid=selected_uid,
+                slice_count=len(dicom_files),
+            )
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail=f"Analysis workflow failed: {exc}",
+            ) from exc
+    finally:
+        series_context.__exit__(None, None, None)
 
 
 # ============================================================
@@ -1191,94 +968,26 @@ def get_audit(case_id: str, db: Session = Depends(get_db)):
 
 @app.get("/cases/{case_id}/series")
 def list_series(case_id: str):
-
     validate_case_id(case_id)
-
-    series_root = get_series_root(case_id)
-
-    latest_series = find_latest_series_dir(series_root)
-
-    selected_series_uid = (
-        latest_series.name if latest_series else None
-    )
-
+    storage = get_storage()
+    all_series = storage.list_series(case_id)
+    selected_series_uid, _ = storage.summary(case_id)
     series_list = []
-
-    for series_dir in sorted(series_root.iterdir()):
-
-        if not series_dir.is_dir():
-            continue
-
-        dicom_files = get_dicom_files(
-            series_dir
-        )
-
-        if not dicom_files:
-            continue
-
-        first_file = dicom_files[0]
-
+    for uid, files in all_series.items():
         try:
-
-            ds = pydicom.dcmread(
-                str(first_file),
-                stop_before_pixels=True
-            )
-
-            modality = str(
-                getattr(
-                    ds,
-                    "Modality",
-                    ""
-                )
-            ).upper()
-
-            study_uid = str(
-                getattr(
-                    ds,
-                    "StudyInstanceUID",
-                    ""
-                )
-            )
-
-            series_uid = str(
-                getattr(
-                    ds,
-                    "SeriesInstanceUID",
-                    ""
-                )
-            )
-
-            series_description = str(
-                getattr(
-                    ds,
-                    "SeriesDescription",
-                    ""
-                )
-            )
-
+            with storage.materialize(case_id, uid) as (_, paths):
+                ds = pydicom.dcmread(str(paths[0]), stop_before_pixels=True)
         except Exception:
-
             continue
-
-        series_list.append(
-            {
-                "series_instance_uid": series_uid,
-                "study_instance_uid": study_uid,
-                "modality": modality,
-                "series_description": series_description,
-                "slice_count": len(dicom_files),
-                "selected": (
-                    selected_series_uid == series_uid
-                )
-            }
-        )
-
-    return {
-        "case_id": case_id,
-        "series_count": len(series_list),
-        "series": series_list
-    }
+        series_list.append({
+            "series_instance_uid": str(getattr(ds, "SeriesInstanceUID", uid)),
+            "study_instance_uid": str(getattr(ds, "StudyInstanceUID", "")),
+            "modality": str(getattr(ds, "Modality", "")).upper(),
+            "series_description": str(getattr(ds, "SeriesDescription", "")),
+            "slice_count": len(files),
+            "selected": selected_series_uid == uid,
+        })
+    return {"case_id": case_id, "series_count": len(series_list), "series": series_list}
 
 
 # ============================================================
@@ -1291,92 +1000,78 @@ def image_info(
     series_uid: Optional[str] = None
 ):
 
-    selected_uid, series_dir = select_series(
-        case_id,
-        series_uid
-    )
+    with selected_series(case_id, series_uid) as (selected_uid, dicom_files):
 
-    dicom_files = get_dicom_files(
-        series_dir
-    )
+        try:
 
-    if not dicom_files:
-
-        raise HTTPException(
-            status_code=404,
-            detail="No DICOM files found."
-        )
-
-    try:
-
-        ds = pydicom.dcmread(
-            str(dicom_files[0])
-        )
-
-    except Exception as exc:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Could not read DICOM image."
-        ) from exc
-
-    try:
-
-        pixel_array = ds.pixel_array
-
-        min_value = int(
-            np.min(pixel_array)
-        )
-
-        max_value = int(
-            np.max(pixel_array)
-        )
-
-        data_type = str(
-            pixel_array.dtype
-        )
-
-    except Exception as exc:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Could not read DICOM pixel data."
-        ) from exc
-
-    return {
-        "case_id": case_id,
-        "series_instance_uid": selected_uid,
-        "modality": str(
-            getattr(
-                ds,
-                "Modality",
-                ""
+            ds = pydicom.dcmread(
+                str(dicom_files[0])
             )
-        ).upper(),
-        "rows": int(
-            getattr(
-                ds,
-                "Rows",
-                0
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=400,
+                detail="Could not read DICOM image."
+            ) from exc
+
+        try:
+
+            pixel_array = ds.pixel_array
+
+            min_value = int(
+                np.min(pixel_array)
             )
-        ),
-        "columns": int(
-            getattr(
-                ds,
-                "Columns",
-                0
+
+            max_value = int(
+                np.max(pixel_array)
             )
-        ),
-        "slice_count": len(
-            dicom_files
-        ),
-        "pixel_data_available": (
-            hasattr(ds, "PixelData")
-        ),
-        "min_pixel_value": min_value,
-        "max_pixel_value": max_value,
-        "data_type": data_type
-    }
+
+            data_type = str(
+                pixel_array.dtype
+            )
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=400,
+                detail="Could not read DICOM pixel data."
+            ) from exc
+
+        return {
+            "case_id": case_id,
+            "series_instance_uid": selected_uid,
+            "modality": str(
+                getattr(
+                    ds,
+                    "Modality",
+                    ""
+                )
+            ).upper(),
+            "rows": int(
+                getattr(
+                    ds,
+                    "Rows",
+                    0
+                )
+            ),
+            "columns": int(
+                getattr(
+                    ds,
+                    "Columns",
+                    0
+                )
+            ),
+            "slice_count": len(
+                dicom_files
+            ),
+            "pixel_data_available": (
+                hasattr(ds, "PixelData")
+            ),
+            "min_pixel_value": min_value,
+            "max_pixel_value": max_value,
+            "data_type": data_type
+        }
 
 
 # ============================================================
@@ -1389,64 +1084,50 @@ def ct_data(
     series_uid: Optional[str] = None
 ):
 
-    selected_uid, series_dir = select_series(
-        case_id,
-        series_uid
-    )
+    with selected_series(case_id, series_uid) as (selected_uid, dicom_files):
 
-    dicom_files = get_dicom_files(
-        series_dir
-    )
+        try:
 
-    if not dicom_files:
+            processed = preprocess_ct_series(
+                [
+                    str(file_path)
+                    for file_path in dicom_files
+                ]
+            )
 
-        raise HTTPException(
-            status_code=404,
-            detail="No DICOM files found."
-        )
+        except ValueError as exc:
 
-    try:
+            raise HTTPException(
+                status_code=400,
+                detail=str(exc)
+            ) from exc
 
-        processed = preprocess_ct_series(
-            [
-                str(file_path)
-                for file_path in dicom_files
-            ]
-        )
+        except Exception as exc:
 
-    except ValueError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to preprocess CT series."
+            ) from exc
 
-        raise HTTPException(
-            status_code=400,
-            detail=str(exc)
-        ) from exc
+        volume = processed["volume"]
 
-    except Exception as exc:
-
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to preprocess CT series."
-        ) from exc
-
-    volume = processed["volume"]
-
-    return {
-        "case_id": case_id,
-        "series_instance_uid": selected_uid,
-        "modality": "CT",
-        "volume_shape": list(
-            volume.shape
-        ),
-        "hu_min": float(
-            np.min(volume)
-        ),
-        "hu_max": float(
-            np.max(volume)
-        ),
-        "hu_mean": float(
-            np.mean(volume)
-        )
-    }
+        return {
+            "case_id": case_id,
+            "series_instance_uid": selected_uid,
+            "modality": "CT",
+            "volume_shape": list(
+                volume.shape
+            ),
+            "hu_min": float(
+                np.min(volume)
+            ),
+            "hu_max": float(
+                np.max(volume)
+            ),
+            "hu_mean": float(
+                np.mean(volume)
+            )
+        }
 
 
 # ============================================================
@@ -1459,144 +1140,130 @@ def preview(
     series_uid: Optional[str] = None
 ):
 
-    selected_uid, series_dir = select_series(
-        case_id,
-        series_uid
-    )
+    with selected_series(case_id, series_uid) as (selected_uid, dicom_files):
 
-    dicom_files = get_dicom_files(
-        series_dir
-    )
+        try:
 
-    if not dicom_files:
-
-        raise HTTPException(
-            status_code=404,
-            detail="No DICOM files found."
-        )
-
-    try:
-
-        processed = preprocess_ct_series(
-            [
-                str(file_path)
-                for file_path in dicom_files
-            ]
-        )
-
-    except ValueError as exc:
-
-        raise HTTPException(
-            status_code=400,
-            detail=str(exc)
-        ) from exc
-
-    except Exception as exc:
-
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to preprocess CT series."
-        ) from exc
-
-    volume = processed["volume"]
-
-    if volume.ndim != 3:
-
-        raise HTTPException(
-            status_code=500,
-            detail="Expected a 3D CT volume."
-        )
-
-    # --------------------------------------------------------
-    # Select middle slice
-    # --------------------------------------------------------
-
-    middle_index = volume.shape[0] // 2
-
-    middle_slice = volume[
-        middle_index
-    ]
-
-    # --------------------------------------------------------
-    # Brain-style window
-    #
-    # Center = 40 HU
-    # Width  = 80 HU
-    # --------------------------------------------------------
-
-    window_center = 40
-    window_width = 80
-
-    lower = (
-        window_center
-        - window_width / 2
-    )
-
-    upper = (
-        window_center
-        + window_width / 2
-    )
-
-    windowed = np.clip(
-        middle_slice,
-        lower,
-        upper
-    )
-
-    normalized = (
-        (
-            windowed - lower
-        )
-        /
-        (
-            upper - lower
-        )
-        *
-        255
-    ).astype(np.uint8)
-
-    # --------------------------------------------------------
-    # Convert NumPy image to PNG
-    # --------------------------------------------------------
-
-    try:
-
-        from PIL import Image
-
-        image = Image.fromarray(
-            normalized
-        )
-
-        image_buffer = io.BytesIO()
-
-        image.save(
-            image_buffer,
-            format="PNG"
-        )
-
-        image_buffer.seek(0)
-
-    except Exception as exc:
-
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to generate CT preview."
-        ) from exc
-
-    return StreamingResponse(
-        image_buffer,
-        media_type="image/png",
-        headers={
-            "X-Case-ID": case_id,
-            "X-Series-Instance-UID": selected_uid,
-            "X-Slice-Index": str(
-                middle_index
-            ),
-            "X-Slice-Count": str(
-                volume.shape[0]
+            processed = preprocess_ct_series(
+                [
+                    str(file_path)
+                    for file_path in dicom_files
+                ]
             )
-        }
-    )
+
+        except ValueError as exc:
+
+            raise HTTPException(
+                status_code=400,
+                detail=str(exc)
+            ) from exc
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to preprocess CT series."
+            ) from exc
+
+        volume = processed["volume"]
+
+        if volume.ndim != 3:
+
+            raise HTTPException(
+                status_code=500,
+                detail="Expected a 3D CT volume."
+            )
+
+        # --------------------------------------------------------
+        # Select middle slice
+        # --------------------------------------------------------
+
+        middle_index = volume.shape[0] // 2
+
+        middle_slice = volume[
+            middle_index
+        ]
+
+        # --------------------------------------------------------
+        # Brain-style window
+        #
+        # Center = 40 HU
+        # Width  = 80 HU
+        # --------------------------------------------------------
+
+        window_center = 40
+        window_width = 80
+
+        lower = (
+            window_center
+            - window_width / 2
+        )
+
+        upper = (
+            window_center
+            + window_width / 2
+        )
+
+        windowed = np.clip(
+            middle_slice,
+            lower,
+            upper
+        )
+
+        normalized = (
+            (
+                windowed - lower
+            )
+            /
+            (
+                upper - lower
+            )
+            *
+            255
+        ).astype(np.uint8)
+
+        # --------------------------------------------------------
+        # Convert NumPy image to PNG
+        # --------------------------------------------------------
+
+        try:
+
+            from PIL import Image
+
+            image = Image.fromarray(
+                normalized
+            )
+
+            image_buffer = io.BytesIO()
+
+            image.save(
+                image_buffer,
+                format="PNG"
+            )
+
+            image_buffer.seek(0)
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to generate CT preview."
+            ) from exc
+
+        return StreamingResponse(
+            image_buffer,
+            media_type="image/png",
+            headers={
+                "X-Case-ID": case_id,
+                "X-Series-Instance-UID": selected_uid,
+                "X-Slice-Index": str(
+                    middle_index
+                ),
+                "X-Slice-Count": str(
+                    volume.shape[0]
+                )
+            }
+        )
 
 
 # ============================================================
@@ -1609,158 +1276,144 @@ def series_info(
     series_uid: Optional[str] = None
 ):
 
-    selected_uid, series_dir = select_series(
-        case_id,
-        series_uid
-    )
+    with selected_series(case_id, series_uid) as (selected_uid, dicom_files):
 
-    dicom_files = get_dicom_files(
-        series_dir
-    )
+        # --------------------------------------------------------
+        # Read first DICOM for metadata
+        # --------------------------------------------------------
 
-    if not dicom_files:
+        try:
 
-        raise HTTPException(
-            status_code=404,
-            detail="No DICOM files found."
-        )
-
-    # --------------------------------------------------------
-    # Read first DICOM for metadata
-    # --------------------------------------------------------
-
-    try:
-
-        first_ds = pydicom.dcmread(
-            str(dicom_files[0]),
-            stop_before_pixels=True
-        )
-
-    except Exception as exc:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Could not read series metadata."
-        ) from exc
-
-    modality = str(
-        getattr(
-            first_ds,
-            "Modality",
-            ""
-        )
-    ).upper()
-
-    study_uid = str(
-        getattr(
-            first_ds,
-            "StudyInstanceUID",
-            ""
-        )
-    )
-
-    actual_series_uid = str(
-        getattr(
-            first_ds,
-            "SeriesInstanceUID",
-            ""
-        )
-    )
-
-    # --------------------------------------------------------
-    # Only CT is currently supported by preprocessing
-    # --------------------------------------------------------
-
-    if modality != "CT":
-
-        return {
-            "case_id": case_id,
-            "modality": modality,
-            "study_instance_uid": study_uid,
-            "series_instance_uid": actual_series_uid,
-            "slice_count": len(dicom_files),
-            "series_status": "unsupported_modality"
-        }
-
-    # --------------------------------------------------------
-    # Validate and build CT volume
-    # --------------------------------------------------------
-
-    try:
-
-        processed = preprocess_ct_series(
-            [
-                str(file_path)
-                for file_path in dicom_files
-            ]
-        )
-
-    except ValueError as exc:
-
-        return {
-            "case_id": case_id,
-            "modality": modality,
-            "study_instance_uid": study_uid,
-            "series_instance_uid": actual_series_uid,
-            "slice_count": len(dicom_files),
-            "series_status": "invalid",
-            "validation_error": str(exc)
-        }
-
-    except Exception as exc:
-
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to validate CT series."
-        ) from exc
-
-    volume = processed["volume"]
-
-    spacing = processed[
-        "voxel_spacing"
-    ]
-
-    # --------------------------------------------------------
-    # Final response
-    # --------------------------------------------------------
-
-    return {
-        "case_id": case_id,
-        "modality": modality,
-        "study_instance_uid": study_uid,
-        "series_instance_uid": actual_series_uid,
-        "slice_count": len(dicom_files),
-        "rows": int(
-            volume.shape[1]
-        ),
-        "columns": int(
-            volume.shape[2]
-        ),
-        "volume_shape": list(
-            volume.shape
-        ),
-        "voxel_spacing": {
-            "slice_spacing_mm": float(
-                spacing[0]
-            ),
-            "row_spacing_mm": float(
-                spacing[1]
-            ),
-            "column_spacing_mm": float(
-                spacing[2]
+            first_ds = pydicom.dcmread(
+                str(dicom_files[0]),
+                stop_before_pixels=True
             )
-        },
-        "hu_min": float(
-            np.min(volume)
-        ),
-        "hu_max": float(
-            np.max(volume)
-        ),
-        "hu_mean": float(
-            np.mean(volume)
-        ),
-        "series_status": "valid"
-    }
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=400,
+                detail="Could not read series metadata."
+            ) from exc
+
+        modality = str(
+            getattr(
+                first_ds,
+                "Modality",
+                ""
+            )
+        ).upper()
+
+        study_uid = str(
+            getattr(
+                first_ds,
+                "StudyInstanceUID",
+                ""
+            )
+        )
+
+        actual_series_uid = str(
+            getattr(
+                first_ds,
+                "SeriesInstanceUID",
+                ""
+            )
+        )
+
+        # --------------------------------------------------------
+        # Only CT is currently supported by preprocessing
+        # --------------------------------------------------------
+
+        if modality != "CT":
+
+            return {
+                "case_id": case_id,
+                "modality": modality,
+                "study_instance_uid": study_uid,
+                "series_instance_uid": actual_series_uid,
+                "slice_count": len(dicom_files),
+                "series_status": "unsupported_modality"
+            }
+
+        # --------------------------------------------------------
+        # Validate and build CT volume
+        # --------------------------------------------------------
+
+        try:
+
+            processed = preprocess_ct_series(
+                [
+                    str(file_path)
+                    for file_path in dicom_files
+                ]
+            )
+
+        except ValueError as exc:
+
+            return {
+                "case_id": case_id,
+                "modality": modality,
+                "study_instance_uid": study_uid,
+                "series_instance_uid": actual_series_uid,
+                "slice_count": len(dicom_files),
+                "series_status": "invalid",
+                "validation_error": str(exc)
+            }
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to validate CT series."
+            ) from exc
+
+        volume = processed["volume"]
+
+        spacing = processed[
+            "voxel_spacing"
+        ]
+
+        # --------------------------------------------------------
+        # Final response
+        # --------------------------------------------------------
+
+        return {
+            "case_id": case_id,
+            "modality": modality,
+            "study_instance_uid": study_uid,
+            "series_instance_uid": actual_series_uid,
+            "slice_count": len(dicom_files),
+            "rows": int(
+                volume.shape[1]
+            ),
+            "columns": int(
+                volume.shape[2]
+            ),
+            "volume_shape": list(
+                volume.shape
+            ),
+            "voxel_spacing": {
+                "slice_spacing_mm": float(
+                    spacing[0]
+                ),
+                "row_spacing_mm": float(
+                    spacing[1]
+                ),
+                "column_spacing_mm": float(
+                    spacing[2]
+                )
+            },
+            "hu_min": float(
+                np.min(volume)
+            ),
+            "hu_max": float(
+                np.max(volume)
+            ),
+            "hu_mean": float(
+                np.mean(volume)
+            ),
+            "series_status": "valid"
+        }
 
 
 # ============================================================

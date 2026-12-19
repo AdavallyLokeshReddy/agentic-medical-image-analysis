@@ -1,0 +1,45 @@
+# No-card public demo: Render (app) + Neon (PostgreSQL) + Backblaze B2 (DICOM objects).
+# See deploy/RENDER_NEON_B2.md. B2 first 10 GB free, no card to start; private bucket only.
+# Secrets are entered in Render's dashboard (sync: false), never committed.
+services:
+  - type: web
+    name: agentic-medical-ai-demo
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerBuildArgs:
+      INSTALL_ML: "0"
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: INIT_DB
+        value: "1"
+      - key: DEMO_STUB_ICH
+        value: "1"
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: MAX_UPLOAD_FILES
+        value: "512"
+      - key: MAX_UPLOAD_FILE_BYTES
+        value: "33554432"
+      - key: MAX_UPLOAD_TOTAL_BYTES
+        value: "536870912"
+      # Neon pooled connection string (contains password).
+      - key: DATABASE_URL
+        sync: false
+      # Private Backblaze B2 bucket (S3-compatible API), bucket-scoped key.
+      - key: S3_BUCKET
+        sync: false
+      # https://s3.<region>.backblazeb2.com  (copy exact endpoint from B2 console)
+      - key: S3_ENDPOINT_URL
+        sync: false
+      # B2 region from the endpoint, e.g. us-west-004 -- never 'auto'.
+      - key: AWS_REGION
+        sync: false
+      # B2 keyID
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      # B2 applicationKey (shown once when the key is created)
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false

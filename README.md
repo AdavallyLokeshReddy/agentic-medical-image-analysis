@@ -729,10 +729,9 @@ Then open the custom workstation at `http://localhost:8000/app/`
 curl http://localhost:8000/health
 ```
 
-For a persistent one-link public demo on an Oracle Cloud Always Free A1 ARM
-VM (Caddy HTTPS/HTTP fallback, internal PostgreSQL, persistent uploads,
-slim stub image, backups and smoke test), see
-[`deploy/ORACLE_FREE_VM.md`](deploy/ORACLE_FREE_VM.md). Synthetic data only;
+For a no-card one-link public demo (Render slim stub service + Neon
+PostgreSQL history + private Backblaze B2 DICOM storage), see
+[`deploy/RENDER_NEON_B2.md`](deploy/RENDER_NEON_B2.md). Synthetic data only;
 the public demo stub is not a model prediction.
 
 ### 3-minute demo
