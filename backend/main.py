@@ -1,11 +1,12 @@
 import io
+import logging
 import os
 import re
 import shutil
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 import numpy as np
 import pydicom
@@ -34,6 +35,8 @@ from workflow_service import (
 # ============================================================
 # APP CONFIGURATION
 # ============================================================
+
+logger = logging.getLogger(__name__)
 
 from contextlib import asynccontextmanager
 
@@ -92,6 +95,24 @@ def upload_limits() -> tuple[int, int, int]:
     )
 
 
+def max_cases() -> int:
+    """Total case cap (MAX_CASES); 0/unset means unlimited (local dev).
+
+    The public demo sets MAX_CASES in render.yaml so anonymous visitors
+    cannot exhaust the free database/object-storage tiers.
+    """
+
+    try:
+        value = int(os.getenv("MAX_CASES", "0"))
+    except ValueError:
+        return 0
+    return value if value > 0 else 0
+
+
+def demo_mode() -> bool:
+    return os.getenv("DEMO_STUB_ICH", "0") == "1"
+
+
 # ============================================================
 # CASE DEFAULTS
 # ============================================================
@@ -139,10 +160,14 @@ class AnalyzeRequest(BaseModel):
 
 
 class ReviewRequest(BaseModel):
-    reviewer_id: Optional[str] = None
-    reason: Optional[str] = None
-    comments: list[str] = []
-    modified_observations: list[dict] = []
+    reviewer_id: Optional[str] = Field(default=None, max_length=80)
+    reason: Optional[str] = Field(default=None, max_length=500)
+    comments: list[Annotated[str, Field(max_length=1000)]] = Field(
+        default_factory=list, max_length=20
+    )
+    modified_observations: list[dict] = Field(
+        default_factory=list, max_length=50
+    )
 
 
 def get_ich_tool():
@@ -249,7 +274,49 @@ def validate_dicom_file(file_path: Path):
             detail=f"{file_path.name} is missing SeriesInstanceUID."
         )
 
+    if demo_mode():
+        reject_patient_identifiers(ds, file_path.name)
+
     return ds
+
+
+# DICOM fields that can identify a patient or encounter. In public-demo
+# mode (DEMO_STUB_ICH=1) a file carrying any of these is rejected unless
+# every non-empty value is an explicit synthetic marker (SYNTHETIC...),
+# as written by scripts/make_synthetic_dicom.py. This is a guardrail
+# against accidental real-patient uploads, not a de-identification proof:
+# burned-in pixel text and private tags are not inspected.
+PATIENT_IDENTIFIER_FIELDS = (
+    "PatientName",
+    "PatientID",
+    "PatientBirthDate",
+    "OtherPatientIDs",
+    "PatientAddress",
+    "ReferringPhysicianName",
+    "AccessionNumber",
+)
+
+
+def _is_synthetic_marker(value: str) -> bool:
+    return value.strip().upper().startswith("SYNTHETIC")
+
+
+def reject_patient_identifiers(ds, filename: str) -> None:
+    offending = []
+    for field in PATIENT_IDENTIFIER_FIELDS:
+        value = str(getattr(ds, field, "") or "").strip()
+        if value and not _is_synthetic_marker(value):
+            offending.append(field)
+    if offending:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{filename} contains patient-identifying DICOM fields "
+                f"({', '.join(offending)}). This public demo accepts "
+                "synthetic or fully de-identified data only; remove "
+                "patient identifiers before uploading."
+            ),
+        )
 
 
 from contextlib import contextmanager as _contextmanager
@@ -383,6 +450,19 @@ def create_case(payload: CaseCreateRequest | None = Body(default=None), db: Sess
 
     repository = MedicalCaseRepository(db)
     audit = AuditService(db)
+
+    cap = max_cases()
+    if cap:
+        _rows, total = repository.list_cases(limit=1)
+        if total >= cap:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "Demo case limit reached. Existing cases remain "
+                    "available in history; new cases are paused to "
+                    "protect the free-tier demo."
+                ),
+            )
 
     # Two requests can pick the same next ID at the same time.
     # The primary key rejects the second insert, so pick again.
@@ -868,9 +948,10 @@ def analyze(
             processed = preprocess_ct_series([str(path) for path in dicom_files])
             first = pydicom.dcmread(str(dicom_files[0]), stop_before_pixels=True)
         except Exception as exc:
+            logger.exception("Could not preprocess CT series for %s", case_id)
             raise HTTPException(
                 status_code=400,
-                detail=f"Could not preprocess CT series: {exc}",
+                detail="Could not preprocess CT series. Check the uploaded DICOM series and retry.",
             ) from exc
 
         try:
@@ -890,9 +971,10 @@ def analyze(
             raise
         except Exception as exc:
             db.rollback()
+            logger.exception("Analysis workflow failed for %s", case_id)
             raise HTTPException(
                 status_code=500,
-                detail=f"Analysis workflow failed: {exc}",
+                detail="Analysis workflow failed. Please retry; the case remains uploaded.",
             ) from exc
     finally:
         series_context.__exit__(None, None, None)

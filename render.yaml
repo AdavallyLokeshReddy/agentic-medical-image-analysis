@@ -21,12 +21,15 @@ services:
         value: "1"
       - key: STORAGE_BACKEND
         value: s3
+      # Demo-sized limits: anonymous public demo, free-tier storage.
       - key: MAX_UPLOAD_FILES
-        value: "512"
+        value: "64"
       - key: MAX_UPLOAD_FILE_BYTES
-        value: "33554432"
+        value: "16777216"
       - key: MAX_UPLOAD_TOTAL_BYTES
-        value: "536870912"
+        value: "67108864"
+      - key: MAX_CASES
+        value: "200"
       # Neon pooled connection string (contains password).
       - key: DATABASE_URL
         sync: false
